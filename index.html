@@ -302,7 +302,7 @@ sup { font-size: .68em; line-height: 0; }
     repeating-linear-gradient(180deg, transparent 0 7px, var(--seyes-fine) 7px 8px);
   background-attachment: local;
 }
-.result .sheet-wrap { max-height: 65vh; }
+.result .sheet-wrap { max-height: calc(100dvh - 190px); }
 .seyes { min-width: 100%; border-collapse: separate; border-spacing: 0; font-family: var(--font-hand); }
 .seyes th, .seyes td { padding: 0; }
 .seyes thead th {
@@ -379,11 +379,13 @@ sup { font-size: .68em; line-height: 0; }
 .bars { list-style: none; margin: 0; padding: 12px 14px; display: flex; flex-direction: column; gap: 12px; }
 .bars li { display: grid; gap: 5px; }
 .bl { display: flex; align-items: center; gap: 8px; font-size: 15px; font-weight: 700; }
-.bt { display: grid; grid-template-columns: 1fr auto; align-items: center; gap: 10px; }
+.bh { display: flex; align-items: baseline; justify-content: space-between; gap: 10px; }
 .track { display: block; height: 14px; border-left: 1px solid var(--seyes); }
 .bf { display: block; height: 14px; min-width: 2px; border-radius: 0 4px 4px 0; }
 .bv { font-size: 14px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.bv small { font-size: 13px; font-weight: 400; color: var(--ink-soft); }
+.bv small { margin-left: 8px; font-size: 13px; font-weight: 400; color: var(--ink-soft); }
+.bd { font-size: 13px; color: var(--ink-soft); }
+.sec-sub { margin: -2px 0 0; font-size: 14px; color: var(--ink-soft); }
 
 /* Result */
 .winner { margin: 4px 0 -6px; text-align: center; font-family: var(--font-hand); font-size: 30px; font-weight: 600; line-height: 1.15; text-wrap: balance; }
@@ -549,7 +551,7 @@ sup { font-size: .68em; line-height: 0; }
 const BUILD = document.documentElement.dataset.build || 'artifact';
 const PWA = BUILD === 'pwa';
 const HIST = PWA && !!(window.history && history.pushState);
-const VERSION = '2.1';
+const VERSION = '2.2';
 
 /* ================= Utilities ================= */
 const $ = (s, r = document) => r.querySelector(s);
@@ -657,6 +659,8 @@ function fixGame(g) {
   g.rs = Array.isArray(g.rs) ? g.rs.filter(r => r && r.s) : [];
   g.pt = g.pt || {}; g.pn = g.pn || {};
   g.ps.forEach(p => { g.pt[p.id] = +g.pt[p.id] || 0; g.pn[p.id] = +g.pn[p.id] || 0; });
+  g.tt = g.tt && typeof g.tt === 'object' && !Array.isArray(g.tt) ? g.tt : {};
+  Object.keys(g.tt).forEach(k => { if (!Array.isArray(g.tt[k])) delete g.tt[k]; });
   g.tlog = Array.isArray(g.tlog) ? g.tlog : [];
   g.draft = g.draft && typeof g.draft === 'object' ? g.draft : {};
   g.turn = g.turn && typeof g.turn.i === 'number' ? g.turn : { i: 0, at: 0 };
@@ -682,7 +686,7 @@ function loadLocal() {
   sortHist();
 }
 function saveLocal() {
-  S.ui = { view: ui.view, tab: ui.tab, histTab: ui.histTab, resultId: ui.resultId, gameKey: ui.gameKey, setup: ui.setup };
+  S.ui = { view: ui.view, tab: ui.tab, rtab: ui.rtab, histTab: ui.histTab, resultId: ui.resultId, gameKey: ui.gameKey, setup: ui.setup };
   try { localStorage.setItem(LS_KEY, JSON.stringify(S)); lsOk = true; } catch (e) { lsOk = false; }
 }
 let saveTmr = null;
@@ -703,7 +707,7 @@ function newGame(cfg) {
   const ps = cfg.players.map((p, i) => ({ id: 'p' + i + Math.random().toString(36).slice(2, 6), n: p.n, c: p.c }));
   const g = {
     id: rid('g'), name: cfg.name, mode: cfg.mode === 'turn' ? 'turn' : 'round', tl: [], ps, low: cfg.low, endT: cfg.endT, endV: cfg.endV, rot: cfg.rot, clk: cfg.clk,
-    first: 0, rs: [], t0: t, el: 0, run: t, rStart: 0, turn: { i: 0, at: 0 }, tlog: [], pt: {}, pn: {},
+    first: 0, rs: [], t0: t, el: 0, run: t, rStart: 0, turn: { i: 0, at: 0 }, tlog: [], pt: {}, pn: {}, tt: {},
     draft: {}, end: null, upd: t, seen: t
   };
   ps.forEach(p => { g.pt[p.id] = 0; g.pn[p.id] = 0; });
@@ -742,7 +746,7 @@ function endState(g) {
 }
 function creditTurn(g, e) {
   const p = g.ps[g.turn.i]; const d = e - g.turn.at; const counted = !!p && d >= 1500;
-  if (counted) { g.pt[p.id] = (g.pt[p.id] || 0) + d; g.pn[p.id] = (g.pn[p.id] || 0) + 1; }
+  if (counted) { g.pt[p.id] = (g.pt[p.id] || 0) + d; g.pn[p.id] = (g.pn[p.id] || 0) + 1; g.tt = g.tt || {}; (g.tt[p.id] = g.tt[p.id] || []).push(d); }
   return { i: g.turn.i, at: g.turn.at, d: counted ? d : 0, c: counted };
 }
 function nextTurn(g) {
@@ -753,7 +757,10 @@ function nextTurn(g) {
 function prevTurn(g) {
   const last = g.tlog.pop(); if (!last) return false;
   const p = g.ps[last.i];
-  if (last.c && p) { g.pt[p.id] = Math.max(0, g.pt[p.id] - last.d); g.pn[p.id] = Math.max(0, g.pn[p.id] - 1); }
+  if (last.c && p) {
+    g.pt[p.id] = Math.max(0, g.pt[p.id] - last.d); g.pn[p.id] = Math.max(0, g.pn[p.id] - 1);
+    const a = g.tt && g.tt[p.id]; if (Array.isArray(a) && a.length) a.pop();
+  }
   g.turn = { i: Math.min(last.i, g.ps.length - 1), at: last.at };
   return true;
 }
@@ -765,7 +772,7 @@ function setTurn(g, i) {
 }
 function addRound(g, scores) {
   const e = elapsed(g);
-  if (g.clk) creditTurn(g, g.entryAt != null ? Math.min(g.entryAt, e) : e);
+  if (g.clk && (g.tlog.length || g.ps.length === 1)) creditTurn(g, g.entryAt != null ? Math.min(g.entryAt, e) : e);
   g.entryAt = null;
   g.rs.push({ s: scores, d: Math.max(0, e - g.rStart), at: now() });
   g.rStart = e; g.draft = {};
@@ -833,6 +840,8 @@ function computeStats(g) {
   const nTurns = turns.reduce((a, b) => a + b, 0);
   const pt = ps.map(p => +g.pt[p.id] || 0), pn = ps.map(p => +g.pn[p.id] || 0);
   const clk = !!g.clk && pn.some(x => x > 0);
+  const maxTurn = ps.map(p => { const a = g.tt && Array.isArray(g.tt[p.id]) ? g.tt[p.id] : []; return a.length ? Math.max(...a) : null; });
+  const ptSum = pt.reduce((a, b) => a + b, 0), pnSum = pn.reduce((a, b) => a + b, 0);
   const nm = i => esc(ps[i].n);
   const U = TM ? 'tour' : 'manche';
   const facts = [];
@@ -840,7 +849,7 @@ function computeStats(g) {
   if (!TM && R > 1 && worst) facts.push({ l: 'Pire manche', v: nm(worst.i) + ', ' + fmtN(worst.x) + ' (manche ' + (worst.r + 1) + ')' });
   if (n > 1 && R > 1) {
     const mx = Math.max(...leads); const who = []; leads.forEach((x, i) => { if (x === mx) who.push(i); });
-    facts.push({ l: 'En tête le plus longtemps', v: who.map(nm).join(' et ') + ' (' + plural(mx, U) + ' sur ' + R + ')' });
+    if (who.length < n) facts.push({ l: 'En tête le plus longtemps', v: esc(names(who.map(i => ps[i]))) + ' (' + plural(mx, U) + ' sur ' + R + ')' });
   }
   if (n > 2 && R > 1) {
     let cb = null; ps.forEach((p, i) => { const gain = worstRank[i] - finalRank[i]; if (gain >= 2 && (!cb || gain > cb.gain)) cb = { i, gain, from: worstRank[i], to: finalRank[i] }; });
@@ -852,11 +861,13 @@ function computeStats(g) {
     let fast = -1, slow = -1;
     avgT.forEach((a, i) => { if (a == null) return; if (fast < 0 || a < avgT[fast]) fast = i; if (slow < 0 || a > avgT[slow]) slow = i; });
     if (fast >= 0 && slow >= 0 && fast !== slow) {
-      facts.push({ l: 'Le plus rapide', v: nm(fast) + ', ' + fmtDurFine(avgT[fast]) + ' par tour' });
-      facts.push({ l: 'Le plus lent', v: nm(slow) + ', ' + fmtDurFine(avgT[slow]) + ' par tour' });
+      facts.push({ l: 'Le plus rapide', v: nm(fast) + ', ' + fmtDurFine(avgT[fast]) + ' par ' + (TM ? 'coup' : 'tour') });
+      facts.push({ l: 'Le plus lent', v: nm(slow) + ', ' + fmtDurFine(avgT[slow]) + ' par ' + (TM ? 'coup' : 'tour') });
     }
+    let li = -1; maxTurn.forEach((x, i) => { if (x != null && (li < 0 || x > maxTurn[li])) li = i; });
+    if (li >= 0) facts.push({ l: 'Plus longue réflexion', v: nm(li) + ', ' + fmtDurFine(maxTurn[li]) });
   }
-  return { R, TM, cum, wins, leads, finalRank, order, totals: run.slice(), avg, bestTurn, turns, total, avgRound: TM ? (nTurns ? total / nTurns : 0) : (R ? sumD / R : 0), pt, pn, clk, facts };
+  return { R, TM, cum, wins, leads, finalRank, order, totals: run.slice(), avg, bestTurn, turns, total, avgRound: TM ? (nTurns ? total / nTurns : 0) : (R ? sumD / R : 0), pt, pn, clk, maxTurn, ptSum, avgTurn: pnSum ? ptSum / pnSum : 0, facts };
 }
 
 /* Players, games and per-game stats, all derived from what was played */
@@ -939,7 +950,7 @@ function gameStats(key) {
 }
 
 /* ================= UI state & navigation ================= */
-const ui = { view: 'home', tab: 'partie', histTab: 'parties', resultId: null, gameKey: null, setup: null, sheet: null, sheetFresh: false, flip: false, justEnded: false, rulesOpen: false };
+const ui = { view: 'home', tab: 'partie', rtab: 'podium', histTab: 'parties', resultId: null, gameKey: null, setup: null, sheet: null, sheetFresh: false, flip: false, justEnded: false, rulesOpen: false };
 const nav = { stack: [] };
 const defaultSetup = () => ({ name: '', mode: 'round', players: [], low: false, endT: 'none', endV: '', rot: true, clk: true });
 function setupFrom(g, rotate) {
@@ -956,7 +967,7 @@ function nextFreeColor(used, pref) {
   for (let s = 0; s < SLOTS; s++) if (!used.has(s)) return s;
   return 0;
 }
-const snapView = () => ({ view: ui.view, tab: ui.tab, resultId: ui.resultId, gameKey: ui.gameKey, histTab: ui.histTab });
+const snapView = () => ({ view: ui.view, tab: ui.tab, rtab: ui.rtab, resultId: ui.resultId, gameKey: ui.gameKey, histTab: ui.histTab });
 function go(view, extra, opt) {
   opt = opt || {};
   if (!opt.replace && view !== ui.view) {
@@ -1264,30 +1275,38 @@ function sheetTable(g) {
 }
 
 /* ---------- Stats ---------- */
-function vStats(g, live) {
+const factsHTML = f => f.length ? '<section class="block"><h2 class="h2">Faits marquants</h2><ul class="facts paper">' + f.map(x => '<li><span class="fl">' + x.l + '</span><span class="fv">' + x.v + '</span></li>').join('') + '</ul></section>' : '';
+function vStats(g, live, noFacts) {
   const R = g.rs.length, TM = isTurn(g), multi = g.ps.length > 1;
   if (!R) return '<p class="hint">Les stats apparaissent après ' + (TM ? 'le premier coup' : 'la première manche') + '.</p>';
   const s = computeStats(g);
   const extraHead = TM ? '<th scope="col">Meilleur coup</th>' : (multi ? '<th scope="col">Manches gagnées</th>' : '');
   const extraCell = i => TM ? '<td>' + (s.bestTurn[i] === null ? '–' : fmtN(s.bestTurn[i])) + '</td>' : (multi ? '<td>' + s.wins[i] + '</td>' : '');
+  const timeH = '<h2 class="h2">' + (multi ? 'Temps par joueur' : 'Temps de jeu') + '</h2>';
+  const timeSec = s.clk
+    ? '<section class="block">' + timeH + (s.avgTurn ? '<p class="sec-sub">En moyenne ' + fmtDurFine(s.avgTurn) + ' par ' + (TM ? 'coup' : 'tour') + (multi ? ', tous joueurs confondus' : '') + '.</p>' : '') + timeBars(g, s) + '</section>'
+    : (g.clk && !TM ? '<section class="block">' + timeH + '<p class="hint">Pour voir le temps de chacun, appuie sur Suivant à la fin de chaque tour pendant la partie.</p></section>' : '');
   return '<section class="tiles">' +
     '<div class="tile paper"><span class="tl">Durée</span><span class="tv"' + (live ? ' data-clock="game"' : '') + '>' + (live ? fmtClock(s.total) : fmtDur(s.total)) + '</span></div>' +
     '<div class="tile paper"><span class="tl">' + (TM ? 'Tours' : 'Manches') + '</span><span class="tv">' + R + '</span></div>' +
     '<div class="tile paper"><span class="tl">' + (TM ? 'Par coup' : 'Par manche') + '</span><span class="tv">' + (TM ? fmtDurFine(s.avgRound) : fmtDur(s.avgRound)) + '</span></div></section>' +
-    '<section class="block"><h2 class="h2">Évolution des scores</h2>' + chartHTML(g, s) + '</section>' +
-    (s.facts.length ? '<section class="block"><h2 class="h2">Faits marquants</h2><ul class="facts paper">' + s.facts.map(f => '<li><span class="fl">' + f.l + '</span><span class="fv">' + f.v + '</span></li>').join('') + '</ul></section>' : '') +
-    '<section class="block"><h2 class="h2">Par joueur</h2><div class="tablewrap paper"><table class="ptable"><thead><tr><th scope="col">Joueur</th><th scope="col">Total</th><th scope="col">' + (TM ? 'Moyenne par coup' : 'Moyenne par manche') + '</th>' + extraHead + '</tr></thead><tbody>' +
+    timeSec +
+    '<section class="block"><h2 class="h2">Points par joueur</h2><div class="tablewrap paper"><table class="ptable"><thead><tr><th scope="col">Joueur</th><th scope="col">Total</th><th scope="col">' + (TM ? 'Moyenne par coup' : 'Moyenne par manche') + '</th>' + extraHead + '</tr></thead><tbody>' +
     s.order.map(i => { const p = g.ps[i]; return '<tr><td><span class="pl">' + pawn(p.c, 18) + '<span>' + esc(p.n) + '</span></span></td><td>' + fmtN(s.totals[i]) + '</td><td>' + fmtN(Math.round(s.avg[i] * 10) / 10) + '</td>' + extraCell(i) + '</tr>'; }).join('') +
     '</tbody></table></div></section>' +
-    (s.clk ? '<section class="block"><h2 class="h2">Temps de jeu par joueur</h2>' + timeBars(g, s) + '</section>' : '');
+    (noFacts ? '' : factsHTML(s.facts)) +
+    '<section class="block"><h2 class="h2">Évolution des scores</h2>' + chartHTML(g, s) + '</section>';
 }
 function timeBars(g, s) {
   const idx = g.ps.map((p, i) => i).sort((a, b) => s.pt[b] - s.pt[a]);
-  const max = Math.max(1, ...s.pt);
+  const max = Math.max(1, ...s.pt), U1 = isTurn(g) ? 'coup' : 'tour', multi = g.ps.length > 1;
   return '<ul class="bars paper">' + idx.map(i => {
     const p = g.ps[i], t = s.pt[i], n = s.pn[i];
-    return '<li><span class="bl">' + pawn(p.c, 16) + esc(p.n) + '</span><span class="bt"><span class="track"><span class="bf" style="width:' + Math.max(0.5, t / max * 100).toFixed(1) + '%;background:var(--c' + (p.c % 8) + ')"></span></span>' +
-      '<span class="bv">' + fmtDurFine(t) + (n ? ' <small>' + plural(n, 'tour') + ', ' + fmtDurFine(t / n) + ' en moyenne</small>' : '') + '</span></span></li>';
+    const det = n ? [plural(n, U1), fmtDurFine(t / n) + ' en moyenne'] : [];
+    if (n > 1 && s.maxTurn[i] != null) det.push('le plus long ' + fmtDurFine(s.maxTurn[i]));
+    return '<li><span class="bh"><span class="bl">' + pawn(p.c, 16) + esc(p.n) + '</span><span class="bv">' + fmtDurFine(t) + (multi && s.ptSum ? '<small>' + Math.round(t / s.ptSum * 100) + ' %</small>' : '') + '</span></span>' +
+      '<span class="track"><span class="bf" style="width:' + Math.max(0.5, t / max * 100).toFixed(1) + '%;background:var(--c' + (p.c % 8) + ')"></span></span>' +
+      (det.length ? '<span class="bd">' + det.join(', ') + '</span>' : '') + '</li>';
   }).join('') + '</ul>';
 }
 function niceTicks(min, max, count) {
@@ -1376,23 +1395,27 @@ function chartPointer(e) {
 }
 
 /* ---------- Result ---------- */
+const RTABN = { podium: 'Podium', feuille: 'Feuille', stats: 'Stats' };
 function vResult() {
   const g = findGame(ui.resultId), R = g.rs.length, rk = ranking(g);
   const winners = R ? rk.filter(x => x.rank === 1) : [];
   const title = !R ? 'Partie sans manche' : g.ps.length === 1 ? esc(g.ps[0].n) + ', ' + fmtN(rk[0].t) + ' points' : winners.length > 1 ? 'Égalité entre ' + esc(names(winners.map(x => x.p))) : 'Victoire de ' + esc(winners[0].p.n);
-  const anim = ui.justEnded && !reduceMotion();
+  const t = R && RTABN[ui.rtab] ? ui.rtab : 'podium';
+  const anim = t === 'podium' && ui.justEnded && !reduceMotion();
   ui.justEnded = false;
   const key = keyOf(g.name);
-  return '<div class="screen result">' +
+  const body = t === 'feuille' ? sheetTable(g) + '<p class="hint">Touche une case pour corriger un score.</p>'
+    : t === 'stats' ? vStats(g, false, true)
+    : '<h2 class="winner">' + title + '</h2>' + (R ? podiumHTML(g, rk, anim) : '') +
+      '<div class="row2"><button class="btn primary" data-act="rematch" data-arg="' + g.id + '">' + I('refresh', 20) + 'Rejouer</button><button class="btn" data-act="copyResult" data-arg="' + g.id + '">' + I('copy', 20) + 'Copier</button></div>' +
+      (R ? factsHTML(computeStats(g).facts) : '') +
+      '<button class="link more-link" data-act="openGame" data-arg="' + esc(key) + '">Toutes les parties de ' + esc(g.name || 'ce jeu') + '</button>';
+  return '<div class="screen result"><div class="topwrap">' +
     '<header class="top"><button class="icon-btn" data-act="back" aria-label="Retour">' + I('back') + '</button>' +
     '<div class="gtitle"><span class="gname">' + esc(gname(g)) + '</span><span class="gsub">' + esc(fmtDate(g.end || g.t0)) + ', ' + fmtDur(elapsed(g)) + ', ' + unit(g, R) + '</span></div>' +
     '<button class="icon-btn" data-act="resultMenu" aria-label="Options de cette partie">' + I('more') + '</button></header>' +
-    '<main class="content"><h2 class="winner">' + title + '</h2>' +
-    (R ? podiumHTML(g, rk, anim) : '') +
-    '<div class="row2"><button class="btn primary" data-act="rematch" data-arg="' + g.id + '">' + I('refresh', 20) + 'Rejouer</button><button class="btn" data-act="copyResult" data-arg="' + g.id + '">' + I('copy', 20) + 'Copier</button></div>' +
-    (R ? '<section class="block"><h2 class="h2">Feuille de score</h2>' + sheetTable(g) + '</section>' + vStats(g, false) : '') +
-    '<button class="link more-link" data-act="openGame" data-arg="' + esc(key) + '">Toutes les parties de ' + esc(g.name || 'ce jeu') + '</button>' +
-    '</main></div>';
+    (R ? '<nav class="tabs" role="tablist" aria-label="Vues de la partie terminée">' + Object.keys(RTABN).map(k => '<button role="tab" aria-selected="' + (t === k) + '" data-act="rtab" data-arg="' + k + '">' + RTABN[k] + '</button>').join('') + '</nav>' : '') +
+    '</div><main class="content">' + body + '</main></div>';
 }
 function podiumHTML(g, rk, anim) {
   const top = rk.slice(0, 3), rest = rk.slice(3);
@@ -1906,7 +1929,7 @@ const ACT = {
   go: a => go(a),
   newGame: () => { ui.setup = defaultSetup(); ui.rulesOpen = false; go('setup'); },
   resume: () => go('game', { tab: 'partie' }),
-  openResult: id => go('result', { resultId: id }),
+  openResult: id => go('result', { resultId: id, rtab: 'podium' }),
   openGame: k => go('gamepage', { gameKey: k || '' }),
   replayKey: k => { const g = lastGameOf(k || ''); if (!g) return; ui.setup = setupFrom(g, true); ui.rulesOpen = false; go('setup'); },
   rematch: id => { const g = findGame(id); if (!g) return; ui.setup = setupFrom(g, true); ui.rulesOpen = false; go('setup'); },
@@ -1951,6 +1974,7 @@ const ACT = {
   },
   start: () => startGame(),
   tab: t => { ui.tab = t; render(); try { window.scrollTo(0, 0); } catch (e) {} saveLocal(); },
+  rtab: t => { ui.rtab = RTABN[t] ? t : 'podium'; render(); try { window.scrollTo(0, 0); } catch (e) {} saveLocal(); },
   togglePause: () => {
     const g = S.cur; if (!g) return;
     if (g.run) pauseG(g); else resumeG(g);
@@ -1980,7 +2004,7 @@ const ACT = {
   finish: () => {
     const g = finishCur(); if (!g) return;
     ui.justEnded = true;
-    go('result', { resultId: g.id }, { replace: ui.view === 'game' });
+    go('result', { resultId: g.id, rtab: 'podium' }, { replace: ui.view === 'game' });
     if (g.rs.length && !reduceMotion()) setTimeout(confetti, 350);
   },
   undoRound: () => { ui.sheet = null; undoLastRound(false); },
@@ -2385,6 +2409,7 @@ function boot(hot) {
   const saved = (hot && hot.view) ? hot : (S.ui || {});
   ui.view = saved.view || 'home';
   ui.tab = TABN[saved.tab] ? saved.tab : 'partie';
+  ui.rtab = RTABN[saved.rtab] ? saved.rtab : 'podium';
   ui.histTab = saved.histTab || 'parties';
   ui.resultId = saved.resultId || null;
   ui.gameKey = saved.gameKey != null ? saved.gameKey : null;
@@ -2400,7 +2425,7 @@ function boot(hot) {
   }
   checkInactivity();
   render();
-  try { if (window.claude && window.claude.hot && window.claude.hot.snapshot) window.claude.hot.snapshot(() => ({ view: ui.view, tab: ui.tab, histTab: ui.histTab, resultId: ui.resultId, gameKey: ui.gameKey, setup: ui.setup })); } catch (e) {}
+  try { if (window.claude && window.claude.hot && window.claude.hot.snapshot) window.claude.hot.snapshot(() => ({ view: ui.view, tab: ui.tab, rtab: ui.rtab, histTab: ui.histTab, resultId: ui.resultId, gameKey: ui.gameKey, setup: ui.setup })); } catch (e) {}
   setupPWA();
   Sync.init();
 }
