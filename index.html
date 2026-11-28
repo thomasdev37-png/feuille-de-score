@@ -523,6 +523,16 @@ sup { font-size: .68em; line-height: 0; }
 #toast button { min-height: 36px; padding: 0 10px; border: 0; border-radius: 9px; background: transparent; color: inherit; font-weight: 700; text-decoration: underline; text-underline-offset: 3px; }
 .confetti { position: fixed; inset: 0; z-index: 80; width: 100%; height: 100%; pointer-events: none; }
 
+.rule-h { margin: 0; font-size: 13px; color: var(--ink-soft); }
+.srow.playing { background: var(--bic-wash); }
+.bottom.dock { gap: 8px; padding-top: 8px; border-radius: 18px 18px 0 0; background: var(--paper); box-shadow: 0 -8px 26px -12px rgba(23, 32, 54, .35); }
+.dock-head { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 6px; }
+.dock-val { display: flex; flex-direction: column; align-items: flex-end; min-width: 96px; padding-right: 4px; }
+.dock-val .eval .res, .dock-val .eval .ph { font-size: 34px; }
+.dock-prev { font-size: 13px; color: var(--ink-soft); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dock .key { min-height: 50px; }
+.seyes tbody td.blank { cursor: default; }
+.seyes tbody td.blank:active { background: none; }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; }
 }
@@ -539,7 +549,7 @@ sup { font-size: .68em; line-height: 0; }
 const BUILD = document.documentElement.dataset.build || 'artifact';
 const PWA = BUILD === 'pwa';
 const HIST = PWA && !!(window.history && history.pushState);
-const VERSION = '2.0';
+const VERSION = '2.1';
 
 /* ================= Utilities ================= */
 const $ = (s, r = document) => r.querySelector(s);
@@ -654,6 +664,8 @@ function fixGame(g) {
   g.el = +g.el || 0; g.rStart = +g.rStart || 0; g.first = (g.first | 0) % Math.max(1, g.ps.length);
   g.endT = ['none', 'score', 'rounds'].includes(g.endT) ? g.endT : 'none';
   g.name = String(g.name || '');
+  g.mode = g.mode === 'turn' ? 'turn' : 'round';
+  g.tl = Array.isArray(g.tl) ? g.tl.filter(t => t && t.p != null && typeof t.r === 'number') : [];
   return g;
 }
 function loadLocal() {
@@ -690,7 +702,7 @@ function newGame(cfg) {
   const t = now();
   const ps = cfg.players.map((p, i) => ({ id: 'p' + i + Math.random().toString(36).slice(2, 6), n: p.n, c: p.c }));
   const g = {
-    id: rid('g'), name: cfg.name, ps, low: cfg.low, endT: cfg.endT, endV: cfg.endV, rot: cfg.rot, clk: cfg.clk,
+    id: rid('g'), name: cfg.name, mode: cfg.mode === 'turn' ? 'turn' : 'round', tl: [], ps, low: cfg.low, endT: cfg.endT, endV: cfg.endV, rot: cfg.rot, clk: cfg.clk,
     first: 0, rs: [], t0: t, el: 0, run: t, rStart: 0, turn: { i: 0, at: 0 }, tlog: [], pt: {}, pn: {},
     draft: {}, end: null, upd: t, seen: t
   };
@@ -722,7 +734,10 @@ function endState(g) {
     const T = totals(g); const hit = g.ps.filter(p => T[p.id] >= g.endV);
     if (hit.length) return { type: 'score', players: hit };
   }
-  if (g.endT === 'rounds' && g.rs.length >= g.endV) return { type: 'rounds' };
+  if (g.endT === 'rounds') {
+    if (g.mode === 'turn') { const row = g.rs[g.endV - 1]; if (row && g.ps.every(p => row.s[p.id] != null)) return { type: 'rounds' }; }
+    else if (g.rs.length >= g.endV) return { type: 'rounds' };
+  }
   return null;
 }
 function creditTurn(g, e) {
@@ -756,6 +771,18 @@ function addRound(g, scores) {
   g.rStart = e; g.draft = {};
   if (g.clk) { g.turn = { i: starterIdx(g), at: e }; g.tlog = []; }
 }
+/* Turn-by-turn scoring: row k of rs holds each player's (k+1)-th turn; a missing cell means not played yet */
+const isTurn = g => !!g && g.mode === 'turn';
+const unit = (g, n) => plural(n, isTurn(g) ? 'tour' : 'manche');
+function turnsOf(g, pid) { let k = 0; while (g.rs[k] && g.rs[k].s[pid] != null) k++; return k; }
+function tourNo(g) { const p = g.ps[g.turn.i]; return p ? turnsOf(g, p.id) + 1 : 1; }
+function lastTurnVal(g, pid) { const k = turnsOf(g, pid); return k ? +(g.rs[k - 1].s[pid] || 0) : null; }
+function addTurnScore(g, pid, v) {
+  const k = turnsOf(g, pid);
+  if (!g.rs[k]) g.rs[k] = { s: {}, d: 0, at: now() };
+  g.rs[k].s[pid] = v;
+  g.tl.push({ p: pid, r: k });
+}
 function evalExpr(ex) {
   if (!ex) return 0;
   return String(ex).split('+').reduce((s, t) => s + (t && t !== '-' ? (parseInt(t, 10) || 0) : 0), 0);
@@ -770,21 +797,27 @@ function exprHTML(ex) {
 }
 
 function computeStats(g) {
-  const R = g.rs.length, ps = g.ps, n = ps.length;
+  const R = g.rs.length, ps = g.ps, n = ps.length, TM = isTurn(g);
+  const played = (r, p) => !TM || (g.rs[r] && g.rs[r].s[p.id] != null);
   const cum = ps.map(() => [0]), run = ps.map(() => 0);
-  const wins = ps.map(() => 0), leads = ps.map(() => 0), worstRank = ps.map(() => 1);
+  const wins = ps.map(() => 0), leads = ps.map(() => 0), worstRank = ps.map(() => 1), turns = ps.map(() => 0), bestTurn = ps.map(() => null);
   let best = null, worst = null, longest = null;
   for (let r = 0; r < R; r++) {
     const vals = ps.map(p => val(g, r, p));
     vals.forEach((x, i) => { run[i] += x; cum[i].push(run[i]); });
     if (n > 1) {
-      const bv = g.low ? Math.min(...vals) : Math.max(...vals);
-      if (!vals.every(x => x === vals[0])) vals.forEach((x, i) => { if (x === bv) wins[i]++; });
+      if (!TM) {
+        const bv = g.low ? Math.min(...vals) : Math.max(...vals);
+        if (!vals.every(x => x === vals[0])) vals.forEach((x, i) => { if (x === bv) wins[i]++; });
+      }
       const lv = g.low ? Math.min(...run) : Math.max(...run);
       run.forEach((x, i) => { if (x === lv) leads[i]++; });
       run.forEach((x, i) => { const rk = 1 + run.filter(y => g.low ? y < x : y > x).length; worstRank[i] = Math.max(worstRank[i], rk); });
     }
     vals.forEach((x, i) => {
+      if (!played(r, ps[i])) return;
+      turns[i]++;
+      if (bestTurn[i] === null || (g.low ? x < bestTurn[i] : x > bestTurn[i])) bestTurn[i] = x;
       if (!best || (g.low ? x < best.x : x > best.x)) best = { x, i, r };
       if (!worst || (g.low ? x > worst.x : x < worst.x)) worst = { x, i, r };
     });
@@ -794,24 +827,26 @@ function computeStats(g) {
   const rk = ranking(g);
   const finalRank = ps.map(() => 1); rk.forEach(x => { finalRank[x.i] = x.rank; });
   const order = rk.map(x => x.i);
-  const avg = ps.map((p, i) => R ? run[i] / R : 0);
+  const avg = ps.map((p, i) => TM ? (turns[i] ? run[i] / turns[i] : 0) : (R ? run[i] / R : 0));
   const total = elapsed(g);
-  const sumD = g.rs.reduce((s, r) => s + (r.d || 0), 0);
+  const sumD = g.rs.reduce((s2, r) => s2 + (r.d || 0), 0);
+  const nTurns = turns.reduce((a, b) => a + b, 0);
   const pt = ps.map(p => +g.pt[p.id] || 0), pn = ps.map(p => +g.pn[p.id] || 0);
   const clk = !!g.clk && pn.some(x => x > 0);
   const nm = i => esc(ps[i].n);
+  const U = TM ? 'tour' : 'manche';
   const facts = [];
-  if (R && best) facts.push({ l: 'Meilleure manche', v: nm(best.i) + ', ' + fmtN(best.x) + ' (manche ' + (best.r + 1) + ')' });
-  if (R > 1 && worst) facts.push({ l: 'Pire manche', v: nm(worst.i) + ', ' + fmtN(worst.x) + ' (manche ' + (worst.r + 1) + ')' });
+  if (R && best) facts.push({ l: TM ? 'Meilleur coup' : 'Meilleure manche', v: nm(best.i) + ', ' + fmtN(best.x) + ' (' + U + ' ' + (best.r + 1) + ')' });
+  if (!TM && R > 1 && worst) facts.push({ l: 'Pire manche', v: nm(worst.i) + ', ' + fmtN(worst.x) + ' (manche ' + (worst.r + 1) + ')' });
   if (n > 1 && R > 1) {
     const mx = Math.max(...leads); const who = []; leads.forEach((x, i) => { if (x === mx) who.push(i); });
-    facts.push({ l: 'En tête le plus longtemps', v: who.map(nm).join(' et ') + ' (' + mx + ' manche' + (mx > 1 ? 's' : '') + ' sur ' + R + ')' });
+    facts.push({ l: 'En tête le plus longtemps', v: who.map(nm).join(' et ') + ' (' + plural(mx, U) + ' sur ' + R + ')' });
   }
   if (n > 2 && R > 1) {
     let cb = null; ps.forEach((p, i) => { const gain = worstRank[i] - finalRank[i]; if (gain >= 2 && (!cb || gain > cb.gain)) cb = { i, gain, from: worstRank[i], to: finalRank[i] }; });
     if (cb) facts.push({ l: 'Plus belle remontée', v: nm(cb.i) + ', de la ' + ord(cb.from) + ' à la ' + ord(cb.to) + ' place' });
   }
-  if (R > 1 && longest && longest.d > 0) facts.push({ l: 'Manche la plus longue', v: 'Manche ' + (longest.r + 1) + ', ' + fmtDur(longest.d) });
+  if (!TM && R > 1 && longest && longest.d > 0) facts.push({ l: 'Manche la plus longue', v: 'Manche ' + (longest.r + 1) + ', ' + fmtDur(longest.d) });
   if (clk && n > 1) {
     const avgT = ps.map((p, i) => pn[i] ? pt[i] / pn[i] : null);
     let fast = -1, slow = -1;
@@ -821,7 +856,7 @@ function computeStats(g) {
       facts.push({ l: 'Le plus lent', v: nm(slow) + ', ' + fmtDurFine(avgT[slow]) + ' par tour' });
     }
   }
-  return { R, cum, wins, leads, finalRank, order, totals: run.slice(), avg, total, avgRound: R ? sumD / R : 0, pt, pn, clk, facts };
+  return { R, TM, cum, wins, leads, finalRank, order, totals: run.slice(), avg, bestTurn, turns, total, avgRound: TM ? (nTurns ? total / nTurns : 0) : (R ? sumD / R : 0), pt, pn, clk, facts };
 }
 
 /* Players, games and per-game stats, all derived from what was played */
@@ -858,6 +893,7 @@ function gameStats(key) {
   const games = S.hist.filter(g => keyOf(g.name) === key && g.rs.length).sort((a, b) => (a.end || 0) - (b.end || 0));
   const last = games[games.length - 1];
   const low = last ? !!last.low : false;
+  const TMg = !!(last && last.mode === 'turn');
   const better = (a, b) => low ? a < b : a > b;
   const P = new Map(), streak = new Map();
   let time = 0, rounds = 0, bestFinal = null, bestRound = null, worstRound = null, longest = null, shortest = null, bigWin = null, bestStreak = null;
@@ -877,6 +913,7 @@ function gameStats(key) {
       if (!bestFinal || better(x.t, bestFinal.v)) bestFinal = { v: x.t, n: x.p.n, g };
     });
     g.rs.forEach((r, ri) => g.ps.forEach(p => {
+      if (g.mode === 'turn' && r.s[p.id] == null) return;
       const v = val(g, ri, p);
       if (!bestRound || better(v, bestRound.v)) bestRound = { v, n: p.n, g };
       if (!worstRound || better(worstRound.v, v)) worstRound = { v, n: p.n, g };
@@ -890,8 +927,8 @@ function gameStats(key) {
   const rec = [];
   const when = g => '<small>' + esc(fmtDate(g.end || g.t0)) + '</small>';
   if (bestFinal) rec.push({ l: low ? 'Plus petit score final' : 'Plus gros score final', v: esc(bestFinal.n) + ', ' + fmtN(bestFinal.v) + when(bestFinal.g) });
-  if (bestRound) rec.push({ l: 'Meilleure manche', v: esc(bestRound.n) + ', ' + fmtN(bestRound.v) + when(bestRound.g) });
-  if (worstRound && rounds > 1) rec.push({ l: 'Pire manche', v: esc(worstRound.n) + ', ' + fmtN(worstRound.v) + when(worstRound.g) });
+  if (bestRound) rec.push({ l: TMg ? 'Meilleur coup' : 'Meilleure manche', v: esc(bestRound.n) + ', ' + fmtN(bestRound.v) + when(bestRound.g) });
+  if (worstRound && rounds > 1 && !TMg) rec.push({ l: 'Pire manche', v: esc(worstRound.n) + ', ' + fmtN(worstRound.v) + when(worstRound.g) });
   if (bigWin && bigWin.v > 0) rec.push({ l: 'Plus large victoire', v: esc(bigWin.n) + ', ' + fmtN(bigWin.v) + ' points d\'avance' + when(bigWin.g) });
   if (bestStreak) rec.push({ l: 'Plus longue série', v: esc(bestStreak.n) + ', ' + bestStreak.s + ' victoires de suite' });
   if (games.length > 1) {
@@ -904,15 +941,15 @@ function gameStats(key) {
 /* ================= UI state & navigation ================= */
 const ui = { view: 'home', tab: 'partie', histTab: 'parties', resultId: null, gameKey: null, setup: null, sheet: null, sheetFresh: false, flip: false, justEnded: false, rulesOpen: false };
 const nav = { stack: [] };
-const defaultSetup = () => ({ name: '', players: [], low: false, endT: 'none', endV: '', rot: true, clk: true });
+const defaultSetup = () => ({ name: '', mode: 'round', players: [], low: false, endT: 'none', endV: '', rot: true, clk: true });
 function setupFrom(g, rotate) {
   let ps = g.ps.map(p => ({ n: p.n, c: p.c }));
   if (rotate && ps.length > 1) { const k = (starterIdx(g, 0) + 1) % ps.length; ps = ps.slice(k).concat(ps.slice(0, k)); }
-  return { name: g.name, players: ps, low: !!g.low, endT: g.endT || 'none', endV: g.endV ? String(g.endV) : '', rot: g.rot !== false, clk: g.clk !== false };
+  return { name: g.name, mode: isTurn(g) ? 'turn' : 'round', players: ps, low: !!g.low, endT: g.endT || 'none', endV: g.endV ? String(g.endV) : '', rot: isTurn(g) ? true : g.rot !== false, clk: g.clk !== false };
 }
 function applySettings(st, src) {
   st.low = !!src.low; st.endT = src.endT || 'none'; st.endV = src.endV ? String(src.endV) : '';
-  st.rot = src.rot !== false; st.clk = src.clk !== false;
+  st.mode = src.mode === 'turn' ? 'turn' : 'round'; st.rot = src.mode === 'turn' ? true : src.rot !== false; st.clk = src.clk !== false;
 }
 function nextFreeColor(used, pref) {
   if (pref != null && !used.has(pref)) return pref;
@@ -1023,12 +1060,12 @@ function heroCurrent(g) {
   return '<div class="hero paper seyes-bg" data-act="resume">' +
     '<div class="hero-head"><span class="pill live">' + (g.run ? 'En cours' : 'En pause') + '</span><span class="hero-g">' + esc(gname(g)) + '</span><button class="btn primary sm" data-act="resume">Reprendre</button></div>' +
     heroRows(rows) +
-    '<div class="hero-foot">Manche ' + (R + 1) + ', <span data-clock="game">' + fmtClock(elapsed(g)) + '</span>' + more + '</div></div>';
+    '<div class="hero-foot">' + (isTurn(g) ? 'Tour ' + tourNo(g) : 'Manche ' + (R + 1)) + ', <span data-clock="game">' + fmtClock(elapsed(g)) + '</span>' + more + '</div></div>';
 }
 function gameItem(g, inGamePage) {
   const w = g.rs.length && g.ps.length > 1 ? ranking(g).filter(x => x.rank === 1) : [];
   const title = inGamePage ? cap(fmtDate(g.end || g.t0)) : gname(g);
-  const meta = (inGamePage ? '' : fmtDate(g.end || g.t0) + ', ') + fmtDur(elapsed(g)) + ', ' + plural(g.rs.length, 'manche') + ', ' + plural(g.ps.length, 'joueur');
+  const meta = (inGamePage ? '' : fmtDate(g.end || g.t0) + ', ') + fmtDur(elapsed(g)) + ', ' + unit(g, g.rs.length) + ', ' + plural(g.ps.length, 'joueur');
   return '<li><button class="gitem" data-act="openResult" data-arg="' + g.id + '">' +
     '<span class="gi-main"><span class="gi-name">' + esc(title) + '</span><span class="gi-meta">' + esc(meta) + '</span></span>' +
     (w.length ? '<span class="gi-win">' + pawn(w[0].p.c, 20) + '<span>' + esc(w.map(x => x.p.n).join(' et ')) + '</span></span>' : '<span></span>') +
@@ -1064,14 +1101,22 @@ function palmRows(rows, showAvg) {
 }
 
 /* ---------- Setup ---------- */
-function rulesSummary(st) {
-  const ev = parseInt(st.endV, 10);
-  const parts = [st.low ? 'le moins de points gagne' : 'le plus de points gagne'];
+function rulesSummary(st, withMode) {
+  const ev = parseInt(st.endV, 10), TM = st.mode === 'turn';
+  const parts = withMode ? [TM ? 'points à chaque tour' : 'points par manche'] : [];
+  parts.push(st.low ? 'le moins de points gagne' : 'le plus de points gagne');
   if (st.endT === 'score') parts.push('fin à ' + fmtN(ev > 0 ? ev : 100) + ' points');
-  else if (st.endT === 'rounds') parts.push(plural(ev > 0 ? ev : 10, 'manche'));
+  else if (st.endT === 'rounds') parts.push(plural(ev > 0 ? ev : 10, TM ? 'tour' : 'manche'));
   if (st.clk) parts.push('chrono par joueur');
-  if (!st.rot) parts.push('premier joueur fixe');
+  if (!TM && !st.rot) parts.push('premier joueur fixe');
   return cap(parts.join(', '));
+}
+function modeBox(st) {
+  const TM = st.mode === 'turn';
+  return '<h2 class="h2">Comptage des points</h2><div class="seg" role="radiogroup" aria-label="Comptage des points">' +
+    '<button role="radio" aria-checked="' + !TM + '" data-act="rule" data-arg="mode:round">Par manche</button>' +
+    '<button role="radio" aria-checked="' + TM + '" data-act="rule" data-arg="mode:turn">À chaque tour</button></div>' +
+    '<p class="rule-h">' + (TM ? 'Chacun marque ses points dès qu\'il a joué, comme au Qwirkle ou au Scrabble.' : 'Tout le monde marque ses points à la fin de chaque manche.') + '</p>';
 }
 function playerRows(list, scope) {
   return list.map((p, i) =>
@@ -1097,6 +1142,7 @@ function vSetup() {
     '<section class="block"><label class="h2" for="game-name">Jeu</label>' +
     '<input id="game-name" class="field" data-in="name" list="dl-games" value="' + esc(st.name) + '" placeholder="Nom du jeu" maxlength="40" autocomplete="off" enterkeyhint="done">' +
     '<datalist id="dl-games">' + gamesDl + '</datalist></section>' +
+    '<section class="block" id="mode-box">' + modeBox(st) + '</section>' +
     '<section class="block"><div class="h2row"><h2 class="h2">Joueurs<span id="pcount">' + (n ? ' (' + n + ')' : '') + '</span></h2>' +
     '<span class="tools"><button class="icon-btn" data-act="drawFirst" aria-label="Tirer au sort qui commence"' + (n > 1 ? '' : ' disabled') + '>' + I('dice') + '</button>' +
     '<button class="icon-btn" data-act="shuffle" aria-label="Mélanger l\'ordre"' + (n > 1 ? '' : ' disabled') + '>' + I('shuffle') + '</button></span></div>' +
@@ -1109,14 +1155,15 @@ function vSetup() {
     '<footer class="bottom"><button class="btn primary big" data-act="start">Commencer la partie</button></footer></div>';
 }
 function rulesControls(st) {
+  const TM = st.mode === 'turn';
   const seg = (key, opts, label) => '<div class="seg" role="radiogroup" aria-label="' + label + '">' + opts.map(o =>
     '<button role="radio" aria-checked="' + (o[0] === String(st[key] === true ? 1 : st[key] === false ? 0 : st[key])) + '" data-act="rule" data-arg="' + key + ':' + o[0] + '">' + o[1] + '</button>').join('') + '</div>';
   const tg = (k, label, desc) => '<button class="tgl" role="switch" aria-checked="' + !!st[k] + '" data-act="rule" data-arg="' + k + ':' + (st[k] ? 0 : 1) + '"><span class="tgl-txt"><span class="tgl-l">' + label + '</span><span class="tgl-d">' + desc + '</span></span><span class="sw" aria-hidden="true"></span></button>';
   return '<div class="rule"><span class="rule-l">Gagnant</span>' + seg('low', [['0', 'Le plus de points'], ['1', 'Le moins de points']], 'Gagnant') + '</div>' +
-    '<div class="rule"><span class="rule-l">Fin de partie</span>' + seg('endT', [['none', 'Libre'], ['score', 'Score cible'], ['rounds', 'Manches']], 'Fin de partie') +
-    (st.endT !== 'none' ? '<label class="endv" for="endv"><span>' + (st.endT === 'score' ? 'Fin quand un joueur atteint' : 'Nombre de manches') + '</span><input id="endv" class="field num" data-in="endV" inputmode="numeric" pattern="[0-9]*" maxlength="5" value="' + esc(st.endV) + '" placeholder="' + (st.endT === 'score' ? '100' : '10') + '">' + (st.endT === 'score' ? '<span>points</span>' : '') + '</label>' : '') + '</div>' +
-    tg('clk', 'Chrono par joueur', 'On appuie sur Suivant à chaque fin de tour.') +
-    tg('rot', 'Premier joueur tournant', 'Celui qui commence change à chaque manche.');
+    '<div class="rule"><span class="rule-l">Fin de partie</span>' + seg('endT', [['none', 'Libre'], ['score', 'Score cible'], ['rounds', TM ? 'Tours' : 'Manches']], 'Fin de partie') +
+    (st.endT !== 'none' ? '<label class="endv" for="endv"><span>' + (st.endT === 'score' ? 'Fin quand un joueur atteint' : TM ? 'Nombre de tours' : 'Nombre de manches') + '</span><input id="endv" class="field num" data-in="endV" inputmode="numeric" pattern="[0-9]*" maxlength="5" value="' + esc(st.endV) + '" placeholder="' + (st.endT === 'score' ? '100' : '10') + '">' + (st.endT === 'score' ? '<span>points</span>' : '') + '</label>' : '') + '</div>' +
+    tg('clk', 'Chrono par joueur', TM ? 'Le temps de chaque coup est mesuré.' : 'On appuie sur Suivant à chaque fin de tour.') +
+    (TM ? '' : tg('rot', 'Premier joueur tournant', 'Celui qui commence change à chaque manche.'));
 }
 function refreshSetupParts() {
   const st = ui.setup; if (!st || ui.view !== 'setup') return;
@@ -1124,47 +1171,72 @@ function refreshSetupParts() {
   const pc = $('#pcount'); if (pc) pc.textContent = st.players.length ? ' (' + st.players.length + ')' : '';
   const rt = $('#rules-txt'); if (rt) rt.textContent = rulesSummary(st);
   const rb = $('#rules-box'); if (rb) rb.innerHTML = rulesControls(st);
+  const mb = $('#mode-box'); if (mb) mb.innerHTML = modeBox(st);
 }
 
 /* ---------- Game ---------- */
 const TABN = { partie: 'Partie', feuille: 'Feuille', stats: 'Stats' };
 function vGame() {
-  const g = S.cur, R = g.rs.length, end = endState(g);
+  const g = S.cur, R = g.rs.length, end = endState(g), TM = isTurn(g);
   const body = ui.tab === 'feuille' ? sheetTable(g) + '<p class="hint">Touche une case pour corriger un score.</p>' : ui.tab === 'stats' ? vStats(g, true) : vPartie(g);
+  const cur = g.ps[g.turn.i] || g.ps[0];
+  const footer = TM
+    ? (ui.tab === 'partie' ? dockHTML(g, end) : '<footer class="bottom">' + (end ? endBanner(g, end) : '') + '<button class="btn primary big" data-act="tab" data-arg="partie">' + I('edit', 20) + 'Points de ' + esc(cur.n) + '</button></footer>')
+    : '<footer class="bottom">' + (end ? endBanner(g, end) : '') + '<button class="btn primary big" data-act="openEntry">' + I('edit', 20) + 'Saisir la manche ' + (R + 1) + '</button></footer>';
   return '<div class="screen game"><div class="topwrap"><header class="top">' +
     '<button class="icon-btn" data-act="back" aria-label="Retour">' + I('back') + '</button>' +
-    '<div class="gtitle"><span class="gname">' + esc(gname(g)) + '</span><span class="gsub">Manche ' + (R + 1) + (g.endT === 'rounds' && g.endV ? ' sur ' + g.endV : '') + '</span></div>' +
+    '<div class="gtitle"><span class="gname">' + esc(gname(g)) + '</span><span class="gsub">' + (TM ? 'Tour ' + tourNo(g) : 'Manche ' + (R + 1)) + (g.endT === 'rounds' && g.endV ? ' sur ' + g.endV : '') + '</span></div>' +
     '<button class="clock' + (g.run ? '' : ' paused') + '" data-act="togglePause" aria-label="' + (g.run ? 'Mettre le chrono en pause' : 'Relancer le chrono') + '">' + I(g.run ? 'pause' : 'play', 18) + '<span data-clock="game">' + fmtClock(elapsed(g)) + '</span></button>' +
     '<button class="icon-btn" data-act="menu" aria-label="Options de la partie">' + I('more') + '</button></header>' +
     '<nav class="tabs" role="tablist" aria-label="Vues de la partie">' + Object.keys(TABN).map(t => '<button role="tab" aria-selected="' + (ui.tab === t) + '" data-act="tab" data-arg="' + t + '">' + TABN[t] + '</button>').join('') + '</nav></div>' +
-    '<main class="content">' + body + '</main>' +
-    '<footer class="bottom">' + (end ? endBanner(g, end) : '') + '<button class="btn primary big" data-act="openEntry">' + I('edit', 20) + 'Saisir la manche ' + (R + 1) + '</button></footer></div>';
+    '<main class="content">' + body + '</main>' + footer + '</div>';
+}
+function dockHTML(g, end) {
+  const p = g.ps[g.turn.i] || g.ps[0], nx = g.ps[(g.turn.i + 1) % g.ps.length];
+  const ex = g.draft[p.id] || '';
+  return '<footer class="bottom dock">' + (end ? endBanner(g, end) : '') +
+    '<div class="dock-head"><button class="tb-who" data-act="turnMenu" aria-label="Au tour de ' + esc(p.n) + ', options du tour">' + pawn(p.c, 34) +
+    '<span class="tb-txt"><span class="tb-nm">' + esc(p.n) + '</span><span class="tb-sub">' + (g.ps.length > 1 ? 'puis ' + esc(nx.n) : 'joue') + '</span></span>' +
+    (g.clk ? '<span class="tb-t" data-clock="turn">' + fmtClock(elapsed(g) - g.turn.at) + '</span>' : '<span></span>') + '</button>' +
+    '<div class="dock-val" aria-live="polite"><span class="eval" id="dock-eval">' + exprHTML(ex) + '</span><span class="dock-prev" id="dock-prev">' + prevText(totals(g)[p.id], ex) + '</span></div></div>' +
+    keypad('Valider') + '</footer>';
+}
+function updateDockUI() {
+  const g = S.cur; if (!g) return;
+  const p = g.ps[g.turn.i]; if (!p) return;
+  const ex = g.draft[p.id] || '';
+  const e = document.getElementById('dock-eval'); if (e) e.innerHTML = exprHTML(ex);
+  const pv = document.getElementById('dock-prev'); if (pv) pv.innerHTML = prevText(totals(g)[p.id], ex);
 }
 function endBanner(g, end) {
   const txt = end.type === 'score'
     ? esc(names(end.players)) + (end.players.length > 1 ? ' ont' : ' a') + ' atteint ' + fmtN(g.endV) + ' points'
-    : 'Les ' + g.endV + ' manches sont jouées';
+    : (isTurn(g) ? 'Les ' + g.endV + ' tours sont joués' : 'Les ' + g.endV + ' manches sont jouées');
   return '<div class="endban"><span>' + I('flag', 18) + txt + '</span><button class="btn sm primary" data-act="finish">Terminer</button></div>';
 }
 function vPartie(g) {
-  const R = g.rs.length, T = totals(g), rk = ranking(g, T), st = starterIdx(g);
-  const last = R ? g.rs[R - 1].s : null;
+  const R = g.rs.length, T = totals(g), rk = ranking(g, T), st = starterIdx(g), TM = isTurn(g);
+  const last = R && !TM ? g.rs[R - 1].s : null;
   const leadT = rk.length ? rk[0].t : 0;
+  const cur = TM ? g.ps[g.turn.i] : null;
   const status = [];
-  if (g.ps.length > 1) status.push(pawn(g.ps[st].c, 16) + '<span><b>' + esc(g.ps[st].n) + '</b> commence la manche ' + (R + 1) + (g.endT === 'score' && g.endV ? ', fin à ' + fmtN(g.endV) + ' points' : '') + '</span>');
+  if (!TM && g.ps.length > 1) status.push(pawn(g.ps[st].c, 16) + '<span><b>' + esc(g.ps[st].n) + '</b> commence la manche ' + (R + 1) + (g.endT === 'score' && g.endV ? ', fin à ' + fmtN(g.endV) + ' points' : '') + '</span>');
   else if (g.endT === 'score' && g.endV) status.push('<span>Fin à ' + fmtN(g.endV) + ' points</span>');
   const rows = rk.map(x => {
     const meta = [];
-    if (last) meta.push('<span class="delta">' + fmtSigned(+(last[x.p.id] || 0)) + '</span>');
+    const lv = TM ? lastTurnVal(g, x.p.id) : (last ? +(last[x.p.id] || 0) : null);
+    if (lv !== null) meta.push('<span class="delta">' + fmtSigned(lv) + '</span>');
     const gap = Math.abs(x.t - leadT);
     if (R && x.rank > 1 && gap) meta.push('<span>à ' + fmtN(gap) + ' du 1<sup>er</sup></span>');
+    const playing = !!cur && cur.id === x.p.id;
+    if (playing) meta.push('<span class="badge">joue</span>');
     const prog = (g.endT === 'score' && g.endV > 0) ? '<span class="prog" aria-hidden="true"><span style="width:' + clamp(x.t / g.endV * 100, 0, 100).toFixed(1) + '%;background:var(--c' + (x.p.c % 8) + ')"></span></span>' : '';
     const lead = R && x.rank === 1;
-    return '<li class="srow' + (lead ? ' lead' : '') + '" data-pid="' + x.p.id + '"><span class="rank">' + (R ? x.rank : '') + '</span>' + pawn(x.p.c, 30) +
+    return '<li class="srow' + (lead ? ' lead' : '') + (playing ? ' playing' : '') + '" data-pid="' + x.p.id + '"><span class="rank">' + (R ? x.rank : '') + '</span>' + pawn(x.p.c, 30) +
       '<span class="who"><span class="nm">' + esc(x.p.n) + '</span><span class="meta">' + meta.join('') + '</span>' + prog + '</span>' +
       '<span class="tot">' + (lead ? circled(fmtN(x.t)) : fmtN(x.t)) + '</span></li>';
   }).join('');
-  return (g.clk && g.ps.length ? turnBar(g) : '') +
+  return (!TM && g.clk && g.ps.length ? turnBar(g) : '') +
     (status.length ? '<p class="status">' + status.join('') + '</p>' : '') +
     '<ol class="paper standings" aria-label="Classement">' + rows + '</ol>';
 }
@@ -1177,29 +1249,35 @@ function turnBar(g) {
     '<button class="btn primary tb-go" data-act="nextTurn">Suivant</button></section>';
 }
 function sheetTable(g) {
-  const R = g.rs.length, T = totals(g), rk = ranking(g, T);
+  const R = g.rs.length, T = totals(g), rk = ranking(g, T), TM = isTurn(g), U = TM ? 'tour' : 'manche';
   const lead = R ? rk.filter(x => x.rank === 1).map(x => x.p.id) : [];
-  const head = '<tr><th class="mg" scope="col">Manche</th>' + g.ps.map(p => '<th class="col" scope="col">' + pawn(p.c, 20) + '<span class="pn">' + esc(p.n) + '</span></th>').join('') + '</tr>';
-  const body = g.rs.map((r, i) => '<tr><th class="mg" scope="row"><span class="mgr"><span class="rn">' + (i + 1) + '</span><span class="rd">' + (r.d >= 1000 ? fmtDur(r.d) : '') + '</span></span></th>' +
-    g.ps.map(p => { const v = val(g, i, p); return '<td data-act="cell" data-arg="' + g.id + '|' + i + '|' + p.id + '" tabindex="0" aria-label="' + esc(p.n) + ', manche ' + (i + 1) + ' : ' + fmtN(v) + '">' + fmtN(v) + '</td>'; }).join('') + '</tr>').join('');
+  const head = '<tr><th class="mg" scope="col">' + (TM ? 'Tour' : 'Manche') + '</th>' + g.ps.map(p => '<th class="col" scope="col">' + pawn(p.c, 20) + '<span class="pn">' + esc(p.n) + '</span></th>').join('') + '</tr>';
+  const body = g.rs.map((r, i) => '<tr><th class="mg" scope="row"><span class="mgr"><span class="rn">' + (i + 1) + '</span><span class="rd">' + (!TM && r.d >= 1000 ? fmtDur(r.d) : '') + '</span></span></th>' +
+    g.ps.map(p => {
+      if (TM && r.s[p.id] == null) return '<td class="blank"></td>';
+      const v = val(g, i, p);
+      return '<td data-act="cell" data-arg="' + g.id + '|' + i + '|' + p.id + '" tabindex="0" aria-label="' + esc(p.n) + ', ' + U + ' ' + (i + 1) + ' : ' + fmtN(v) + '">' + fmtN(v) + '</td>';
+    }).join('') + '</tr>').join('');
   const foot = '<tr><th class="mg" scope="row">Total</th>' + g.ps.map(p => '<td>' + (lead.includes(p.id) ? circled(fmtN(T[p.id])) : fmtN(T[p.id])) + '</td>').join('') + '</tr>';
   return '<div class="sheet-wrap"><table class="seyes"><thead>' + head + '</thead><tbody>' + body + '</tbody>' + (R ? '<tfoot>' + foot + '</tfoot>' : '') + '</table>' +
-    (R ? '' : '<p class="sheet-empty hand">Les points de chaque manche s\'écriront ici.</p>') + '</div>';
+    (R ? '' : '<p class="sheet-empty hand">Les points de chaque ' + U + ' s\'écriront ici.</p>') + '</div>';
 }
 
 /* ---------- Stats ---------- */
 function vStats(g, live) {
-  const R = g.rs.length;
-  if (!R) return '<p class="hint">Les stats apparaissent après la première manche.</p>';
+  const R = g.rs.length, TM = isTurn(g), multi = g.ps.length > 1;
+  if (!R) return '<p class="hint">Les stats apparaissent après ' + (TM ? 'le premier coup' : 'la première manche') + '.</p>';
   const s = computeStats(g);
+  const extraHead = TM ? '<th scope="col">Meilleur coup</th>' : (multi ? '<th scope="col">Manches gagnées</th>' : '');
+  const extraCell = i => TM ? '<td>' + (s.bestTurn[i] === null ? '–' : fmtN(s.bestTurn[i])) + '</td>' : (multi ? '<td>' + s.wins[i] + '</td>' : '');
   return '<section class="tiles">' +
     '<div class="tile paper"><span class="tl">Durée</span><span class="tv"' + (live ? ' data-clock="game"' : '') + '>' + (live ? fmtClock(s.total) : fmtDur(s.total)) + '</span></div>' +
-    '<div class="tile paper"><span class="tl">Manches</span><span class="tv">' + R + '</span></div>' +
-    '<div class="tile paper"><span class="tl">Par manche</span><span class="tv">' + fmtDur(s.avgRound) + '</span></div></section>' +
+    '<div class="tile paper"><span class="tl">' + (TM ? 'Tours' : 'Manches') + '</span><span class="tv">' + R + '</span></div>' +
+    '<div class="tile paper"><span class="tl">' + (TM ? 'Par coup' : 'Par manche') + '</span><span class="tv">' + (TM ? fmtDurFine(s.avgRound) : fmtDur(s.avgRound)) + '</span></div></section>' +
     '<section class="block"><h2 class="h2">Évolution des scores</h2>' + chartHTML(g, s) + '</section>' +
     (s.facts.length ? '<section class="block"><h2 class="h2">Faits marquants</h2><ul class="facts paper">' + s.facts.map(f => '<li><span class="fl">' + f.l + '</span><span class="fv">' + f.v + '</span></li>').join('') + '</ul></section>' : '') +
-    '<section class="block"><h2 class="h2">Par joueur</h2><div class="tablewrap paper"><table class="ptable"><thead><tr><th scope="col">Joueur</th><th scope="col">Total</th><th scope="col">Moyenne par manche</th>' + (g.ps.length > 1 ? '<th scope="col">Manches gagnées</th>' : '') + '</tr></thead><tbody>' +
-    s.order.map(i => { const p = g.ps[i]; return '<tr><td><span class="pl">' + pawn(p.c, 18) + '<span>' + esc(p.n) + '</span></span></td><td>' + fmtN(s.totals[i]) + '</td><td>' + fmtN(Math.round(s.avg[i] * 10) / 10) + '</td>' + (g.ps.length > 1 ? '<td>' + s.wins[i] + '</td>' : '') + '</tr>'; }).join('') +
+    '<section class="block"><h2 class="h2">Par joueur</h2><div class="tablewrap paper"><table class="ptable"><thead><tr><th scope="col">Joueur</th><th scope="col">Total</th><th scope="col">' + (TM ? 'Moyenne par coup' : 'Moyenne par manche') + '</th>' + extraHead + '</tr></thead><tbody>' +
+    s.order.map(i => { const p = g.ps[i]; return '<tr><td><span class="pl">' + pawn(p.c, 18) + '<span>' + esc(p.n) + '</span></span></td><td>' + fmtN(s.totals[i]) + '</td><td>' + fmtN(Math.round(s.avg[i] * 10) / 10) + '</td>' + extraCell(i) + '</tr>'; }).join('') +
     '</tbody></table></div></section>' +
     (s.clk ? '<section class="block"><h2 class="h2">Temps de jeu par joueur</h2>' + timeBars(g, s) + '</section>' : '');
 }
@@ -1256,12 +1334,12 @@ function chartHTML(g, s) {
   const id = 'ch-' + g.id;
   CHARTS[id] = { g, s, x, y, L, W, RP, TP, H, BP, R };
   return '<div class="chart paper" data-chart="' + id + '">' +
-    '<svg width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Évolution des scores cumulés sur ' + plural(R, 'manche') + '">' + grid + xl + lines + dots +
+    '<svg width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Évolution des scores cumulés sur ' + unit(g, R) + '">' + grid + xl + lines + dots +
     '<g class="cross" style="display:none"><line y1="' + TP + '" y2="' + (H - BP) + '"/>' + g.ps.map((p, i) => '<circle class="dot" r="4.5" data-i="' + i + '" style="fill:var(--c' + (p.c % 8) + ')"/>').join('') + '</g>' +
     '<rect x="' + (L - 12) + '" y="0" width="' + (W - L - RP + 24) + '" height="' + H + '" fill="transparent"/></svg>' +
     '<div class="tip" hidden></div>' +
     (g.ps.length > 1 ? '<div class="legend">' + g.ps.map(p => '<span>' + pawn(p.c, 16) + esc(p.n) + '</span>').join('') + '</div>' : '') +
-    '<p class="chart-cap">Total cumulé après chaque manche. Touche le graphique pour le détail.</p></div>';
+    '<p class="chart-cap">Total cumulé après chaque ' + (isTurn(g) ? 'tour' : 'manche') + '. Touche le graphique pour le détail.</p></div>';
 }
 function showTip(box, ch, r) {
   const g = ch.g, s = ch.s;
@@ -1272,7 +1350,7 @@ function showTip(box, ch, r) {
   cross.querySelectorAll('circle').forEach(c => { const i = +c.dataset.i; c.setAttribute('cx', xx); c.setAttribute('cy', ch.y(s.cum[i][r]).toFixed(1)); });
   const rows = g.ps.map((p, i) => ({ p, v: s.cum[i][r], d: r ? val(g, r - 1, p) : null })).sort((a, b) => g.low ? a.v - b.v : b.v - a.v);
   const tip = box.querySelector('.tip');
-  tip.innerHTML = '<h3>' + (r === 0 ? 'Début de partie' : 'Après la manche ' + r) + '</h3><ul>' + rows.map(o =>
+  tip.innerHTML = '<h3>' + (r === 0 ? 'Début de partie' : (isTurn(g) ? 'Après le tour ' : 'Après la manche ') + r) + '</h3><ul>' + rows.map(o =>
     '<li>' + pawn(o.p.c, 13) + '<span class="tn">' + esc(o.p.n) + '</span><span class="v">' + fmtN(o.v) + '</span>' + (o.d !== null ? '<span class="d">' + fmtSigned(o.d) + '</span>' : '') + '</li>').join('') + '</ul>';
   tip.hidden = false;
   const svg = box.querySelector('svg'), sr = svg.getBoundingClientRect(), br = box.getBoundingClientRect();
@@ -1307,7 +1385,7 @@ function vResult() {
   const key = keyOf(g.name);
   return '<div class="screen result">' +
     '<header class="top"><button class="icon-btn" data-act="back" aria-label="Retour">' + I('back') + '</button>' +
-    '<div class="gtitle"><span class="gname">' + esc(gname(g)) + '</span><span class="gsub">' + esc(fmtDate(g.end || g.t0)) + ', ' + fmtDur(elapsed(g)) + ', ' + plural(R, 'manche') + '</span></div>' +
+    '<div class="gtitle"><span class="gname">' + esc(gname(g)) + '</span><span class="gsub">' + esc(fmtDate(g.end || g.t0)) + ', ' + fmtDur(elapsed(g)) + ', ' + unit(g, R) + '</span></div>' +
     '<button class="icon-btn" data-act="resultMenu" aria-label="Options de cette partie">' + I('more') + '</button></header>' +
     '<main class="content"><h2 class="winner">' + title + '</h2>' +
     (R ? podiumHTML(g, rk, anim) : '') +
@@ -1412,27 +1490,33 @@ function shEntry() {
     '<ul class="erows">' + rows + '</ul>' + keypad(sh.idx < g.ps.length - 1 ? 'Suivant' : 'Valider') + '</section>';
 }
 function shCell() {
-  const sh = ui.sheet, g = findGame(sh.gid), p = g.ps.find(q => q.id === sh.pid);
+  const sh = ui.sheet, g = findGame(sh.gid), p = g.ps.find(q => q.id === sh.pid), TM = isTurn(g);
   return scrimHTML() + sheetOpen('Corriger un score', 'cell') +
-    '<header class="sh-head"><button class="btn ghost" data-act="closeSheet">Fermer</button><h2>Manche ' + (sh.r + 1) + '</h2><button class="btn ghost danger" data-act="delRound">Supprimer</button></header>' +
+    '<header class="sh-head"><button class="btn ghost" data-act="closeSheet">Fermer</button><h2>' + (TM ? 'Tour ' : 'Manche ') + (sh.r + 1) + '</h2>' + (TM ? '<span></span>' : '<button class="btn ghost danger" data-act="delRound">Supprimer</button>') + '</header>' +
     '<div class="cell-who">' + pawn(p ? p.c : 0, 26) + esc(p ? p.n : '') + '</div>' +
     '<div class="cell-val"><span class="eval" data-val="cell">' + exprHTML(sh.val) + '</span></div>' + keypad('Enregistrer') + '</section>';
 }
 function shMenu() {
-  const g = S.cur, R = g.rs.length;
+  const g = S.cur, R = g.rs.length, TM = isTurn(g);
+  const lt = TM && g.tl.length ? g.tl[g.tl.length - 1] : null, lp = lt ? g.ps.find(p => p.id === lt.p) : null;
   return scrimHTML() + sheetOpen('Options de la partie', 'menu') + '<div class="grabber"></div>' +
     mitem('finish', 'flag', 'Terminer la partie', 'Podium, feuille et stats') +
-    mitem('undoRound', 'undo', 'Corriger la dernière manche', R ? 'Rouvre la manche ' + R + ' avec ses scores' : 'Aucune manche saisie', { dis: !R }) +
+    (TM
+      ? mitem('undoTurn', 'undo', 'Annuler le dernier coup', lt ? 'Les points de ' + esc(lp ? lp.n : '…') + ' reviennent dans le pavé' : 'Aucun coup joué', { dis: !lt })
+      : mitem('undoRound', 'undo', 'Corriger la dernière manche', R ? 'Rouvre la manche ' + R + ' avec ses scores' : 'Aucune manche saisie', { dis: !R })) +
     mitem('editPlayers', 'people', 'Joueurs et ordre', 'Changer l\'ordre, renommer, ajouter, retirer') +
-    (g.ps.length > 1 ? mitem('changeFirst', 'dice', 'Qui commence la manche ' + (R + 1)) : '') +
-    mitem('editRules', 'edit', 'Règles', esc(rulesSummary(g))) +
+    (!TM && g.ps.length > 1 ? mitem('changeFirst', 'dice', 'Qui commence la manche ' + (R + 1)) : '') +
+    mitem('editRules', 'edit', 'Règles', esc(rulesSummary(g, true))) +
     mitem('abandon', 'trash', 'Supprimer la partie', 'Elle ne sera pas enregistrée', { cls: 'danger' }) + '</section>';
 }
 function shTurnMenu() {
-  const g = S.cur, last = g.tlog[g.tlog.length - 1];
+  const g = S.cur, TM = isTurn(g), last = g.tlog[g.tlog.length - 1];
+  const lt = TM && g.tl.length ? g.tl[g.tl.length - 1] : null, lp = lt ? g.ps.find(p => p.id === lt.p) : null;
   return scrimHTML() + sheetOpen('Options du tour', 'menu') + '<div class="grabber"></div>' +
-    mitem('tableMode', 'expand', 'Plein écran', 'Le chrono en grand, au milieu de la table') +
-    (last && g.ps[last.i] ? mitem('prevTurn', 'prev', 'Revenir à ' + esc(g.ps[last.i].n), 'Annule le dernier Suivant') : '') +
+    (TM
+      ? (lt ? mitem('undoTurn', 'undo', 'Annuler le coup de ' + esc(lp ? lp.n : '…'), 'Ses points reviennent dans le pavé') : '')
+      : mitem('tableMode', 'expand', 'Plein écran', 'Le chrono en grand, au milieu de la table') +
+        (last && g.ps[last.i] ? mitem('prevTurn', 'prev', 'Revenir à ' + esc(g.ps[last.i].n), 'Annule le dernier Suivant') : '')) +
     '<p class="sh-label">C\'est à qui de jouer ?</p>' +
     g.ps.map((p, i) => mitem('setTurn', pawn(p.c, 26), esc(p.n), '', { arg: i, chk: i === g.turn.i })).join('') + '</section>';
 }
@@ -1518,20 +1602,18 @@ let confirmCbs = {};
 function confirmBox(o) { confirmCbs = { ok: o.onOk, alt: o.onAlt }; openSheet({ type: 'confirm', title: o.title, text: o.text, ok: o.ok, alt: o.alt, danger: o.danger }); }
 
 /* Keypad editing */
-function getEx() {
-  const sh = ui.sheet;
-  if (sh.type === 'entry') { const p = S.cur.ps[sh.idx]; return (p && S.cur.draft[p.id]) || ''; }
-  return sh.val || '';
-}
-function setEx(ex) {
-  const sh = ui.sheet;
-  if (sh.type === 'entry') { const p = S.cur.ps[sh.idx]; if (!p) return; if (ex) S.cur.draft[p.id] = ex; else delete S.cur.draft[p.id]; saveSoon(); }
-  else sh.val = ex;
+function kpTarget() {
+  const sh = ui.sheet, g = S.cur;
+  const draftOf = p => ({ get: () => (g.draft && g.draft[p.id]) || '', set: ex => { if (ex) g.draft[p.id] = ex; else delete g.draft[p.id]; saveSoon(); } });
+  if (sh && sh.type === 'entry' && g) { const p = g.ps[sh.idx]; return p ? Object.assign(draftOf(p), { ok: okKey, refresh: updateEntryUI }) : null; }
+  if (sh && sh.type === 'cell') return { get: () => sh.val || '', set: ex => { sh.val = ex; }, ok: okKey, refresh: updateEntryUI };
+  if (!sh && ui.view === 'game' && ui.tab === 'partie' && isTurn(g)) { const p = g.ps[g.turn.i]; return p ? Object.assign(draftOf(p), { ok: validateTurn, refresh: updateDockUI }) : null; }
+  return null;
 }
 function keyPress(k) {
-  const sh = ui.sheet; if (!sh || (sh.type !== 'entry' && sh.type !== 'cell')) return;
-  if (k === 'ok') return okKey();
-  let ex = getEx();
+  const t = kpTarget(); if (!t) return;
+  if (k === 'ok') return t.ok();
+  let ex = t.get();
   const term = ex.slice(ex.lastIndexOf('+') + 1);
   if (k === 'back') ex = ex.slice(0, -1);
   else if (k === 'neg') { const head = ex.slice(0, ex.lastIndexOf('+') + 1); ex = head + (term.startsWith('-') ? term.slice(1) : '-' + term); }
@@ -1542,14 +1624,48 @@ function keyPress(k) {
     if (digits.length >= 6) return;
     ex = digits === '0' ? ex.slice(0, -1) + k : ex + k;
   } else return;
-  setEx(ex);
-  updateEntryUI();
+  t.set(ex);
+  t.refresh();
   buzz(6);
 }
 function okKey() {
   const sh = ui.sheet;
   if (sh.type === 'entry') { if (sh.idx < S.cur.ps.length - 1) { sh.idx++; updateEntryUI(); } else validateRound(); }
   else saveCell();
+}
+function validateTurn() {
+  const g = S.cur; if (!isTurn(g)) return;
+  const p = g.ps[g.turn.i]; if (!p) return;
+  const ex = g.draft[p.id] || '', v = evalExpr(ex);
+  const wasEnded = !!endState(g);
+  addTurnScore(g, p.id, v);
+  delete g.draft[p.id];
+  nextTurn(g);
+  ui.flip = true;
+  curChanged();
+  render();
+  const ended = endState(g);
+  toast(ended && !wasEnded
+    ? (ended.type === 'score' ? 'Score cible atteint : tu peux terminer la partie.' : 'Dernier tour joué : tu peux terminer la partie.')
+    : p.n + ' : ' + fmtSigned(v) + ', total ' + fmtN(totals(g)[p.id]), { action: 'Annuler', run: () => undoLastTurn() });
+  buzz(ended && !wasEnded ? [30, 60, 30] : 12);
+}
+function undoLastTurn() {
+  const g = S.cur; if (!isTurn(g) || !g.tl.length) return;
+  const last = g.tl.pop();
+  const row = g.rs[last.r];
+  const v = row && row.s[last.p] != null ? +row.s[last.p] : 0;
+  if (row) { delete row.s[last.p]; while (g.rs.length && !Object.keys(g.rs[g.rs.length - 1].s).length) g.rs.pop(); }
+  const i = g.ps.findIndex(p => p.id === last.p);
+  if (i >= 0) {
+    const top = g.tlog[g.tlog.length - 1];
+    if (top && top.i === i) prevTurn(g); else g.turn = { i, at: elapsed(g) };
+    if (v) g.draft[last.p] = String(v); else delete g.draft[last.p];
+  }
+  ui.tab = 'partie'; ui.sheet = null;
+  curChanged();
+  render();
+  toast(i >= 0 ? 'Coup de ' + g.ps[i].n + ' annulé : corrige puis valide' : 'Dernier coup annulé');
 }
 function updateEntryUI() {
   const sh = ui.sheet; if (!sh) return;
@@ -1638,7 +1754,7 @@ function startGame() {
   let endV = parseInt(st.endV, 10);
   if (st.endT !== 'none' && !(endV > 0)) endV = st.endT === 'score' ? 100 : 10;
   const typed = cap(st.name), known = typed ? lastGameOf(keyOf(typed)) : null;
-  const cfg = { name: known && known.name ? known.name : typed, players, low: !!st.low, endT: st.endT, endV: st.endT === 'none' ? null : endV, rot: !!st.rot, clk: !!st.clk };
+  const cfg = { name: known && known.name ? known.name : typed, players, low: !!st.low, endT: st.endT, endV: st.endT === 'none' ? null : endV, rot: st.mode === 'turn' ? false : !!st.rot, clk: !!st.clk, mode: st.mode === 'turn' ? 'turn' : 'round' };
   const doStart = () => {
     const keys = players.map(p => keyOf(p.n));
     if (S.hidden.some(k => keys.includes(k))) { S.hidden = S.hidden.filter(k => !keys.includes(k)); S.prefsAt = now(); Sync.queuePrefs(); }
@@ -1649,7 +1765,7 @@ function startGame() {
   if (S.cur && S.cur.rs.length) {
     confirmBox({
       title: 'Une partie est déjà en cours',
-      text: gname(S.cur) + ', ' + plural(S.cur.rs.length, 'manche') + ' jouée' + (S.cur.rs.length > 1 ? 's' : '') + '. Que veux-tu en faire ?',
+      text: gname(S.cur) + ' est en cours (' + unit(S.cur, S.cur.rs.length) + '). Que veux-tu en faire ?',
       ok: 'L\'enregistrer et commencer', onOk: () => { finishCur(); doStart(); },
       alt: 'La supprimer et commencer', onAlt: () => { S.cur = null; doStart(); }
     });
@@ -1722,7 +1838,7 @@ function updateDraw() {
 async function copyResult(id) {
   const g = findGame(id); if (!g) return;
   const rk = ranking(g), med = ['🥇', '🥈', '🥉'];
-  const lines = [gname(g) + ' – ' + fmtDay(g.end || g.t0) + ' (' + fmtDur(elapsed(g)).replace(/ /g, ' ') + ', ' + plural(g.rs.length, 'manche') + ')'];
+  const lines = [gname(g) + ' – ' + fmtDay(g.end || g.t0) + ' (' + fmtDur(elapsed(g)).replace(/ /g, ' ') + ', ' + unit(g, g.rs.length) + ')'];
   rk.forEach(x => lines.push((x.rank <= 3 && g.rs.length ? med[x.rank - 1] : x.rank + '.') + ' ' + x.p.n + ' : ' + fmtN(x.t)));
   const txt = lines.join('\n');
   try { await navigator.clipboard.writeText(txt); toast('Résultats copiés, colle-les dans ta conversation'); }
@@ -1829,6 +1945,7 @@ const ACT = {
     const st = rulesTarget(); if (!st) return;
     const [k, v] = arg.split(':');
     if (k === 'endT') { if (st.endT !== v) { st.endT = v; st.endV = ''; } }
+    else if (k === 'mode') st.mode = v === 'turn' ? 'turn' : 'round';
     else st[k] = v === '1';
     if (ui.sheet && ui.sheet.type === 'rules') renderLayer(); else { refreshSetupParts(); saveLocal(); }
   },
@@ -1867,9 +1984,10 @@ const ACT = {
     if (g.rs.length && !reduceMotion()) setTimeout(confetti, 350);
   },
   undoRound: () => { ui.sheet = null; undoLastRound(false); },
+  undoTurn: () => { ui.sheet = null; undoLastTurn(); },
   editPlayers: () => { const g = S.cur; openSheet({ type: 'players', ps: g.ps.map(p => ({ id: p.id, n: p.n, c: p.c })) }); },
   savePlayers: () => savePlayers(),
-  editRules: () => { const g = S.cur; openSheet({ type: 'rules', st: { low: !!g.low, endT: g.endT, endV: g.endV ? String(g.endV) : '', rot: !!g.rot, clk: !!g.clk } }); },
+  editRules: () => { const g = S.cur; openSheet({ type: 'rules', st: { mode: g.mode, low: !!g.low, endT: g.endT, endV: g.endV ? String(g.endV) : '', rot: !!g.rot, clk: !!g.clk } }); },
   saveRules: () => {
     const g = S.cur, st = ui.sheet.st;
     let endV = parseInt(st.endV, 10);
@@ -1945,6 +2063,11 @@ document.addEventListener('keydown', e => {
     }
     if (sh.type === 'table' && (e.key === ' ' || e.key === 'Enter' || e.key === 'ArrowRight') && !(e.target && e.target.tagName === 'BUTTON' && e.key !== 'ArrowRight')) { e.preventDefault(); ACT.tmTap(); }
     return;
+  }
+  if (kpTarget() && !(e.target && /INPUT|TEXTAREA/.test(e.target.tagName))) {
+    const map = { Backspace: 'back', Enter: 'ok', '+': 'plus', '-': 'neg', '*': 'x2' };
+    const k = /^\d$/.test(e.key) ? e.key : map[e.key];
+    if (k && !(e.key === 'Enter' && e.target && e.target.tagName === 'BUTTON')) { e.preventDefault(); keyPress(k); return; }
   }
   if ((e.key === 'Enter' || e.key === ' ') && e.target && e.target.matches && e.target.matches('td[data-act]')) { e.preventDefault(); e.target.click(); }
 });
@@ -2090,7 +2213,9 @@ function toast(msg, opt) {
   const el = $('#toast');
   el.innerHTML = '<span>' + esc(msg) + '</span>' + (opt.action ? '<button type="button" id="toast-act">' + esc(opt.action) + '</button>' : '');
   el.classList.toggle('has-act', !!opt.action);
+  const dock = !ui.sheet && $('.bottom.dock');
   el.classList.toggle('at-top', !!ui.sheet);
+  el.style.bottom = dock ? (dock.offsetHeight + 12) + 'px' : '';
   el.classList.add('show');
   if (opt.action) $('#toast-act').onclick = () => { el.classList.remove('show'); opt.run(); };
   clearTimeout(toastTmr);
@@ -2265,6 +2390,7 @@ function boot(hot) {
   ui.gameKey = saved.gameKey != null ? saved.gameKey : null;
   ui.setup = saved.setup || null;
   if (ui.setup && ui.setup.clk == null) ui.setup.clk = true;
+  if (ui.setup && !ui.setup.mode) ui.setup.mode = 'round';
   if (ui.view === 'result' && !findGame(ui.resultId)) ui.view = 'home';
   if (ui.view === 'game' && !S.cur) ui.view = 'home';
   if (S.cur) S.cur.entryAt = null;
