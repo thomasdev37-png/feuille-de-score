@@ -179,6 +179,12 @@ sup { font-size: .68em; line-height: 0; }
   padding: 12px 2px; border: 0; border-bottom: 1px solid var(--rule); background: transparent; text-align: left;
 }
 .glist li:last-child .gitem { border-bottom: 0; }
+.gitem { -webkit-touch-callout: none; }
+.gitem.selectable { grid-template-columns: auto minmax(0, 1fr) auto; }
+.gi-chk { display: grid; place-items: center; width: 24px; height: 24px; margin-left: 4px; border-radius: 50%; border: 2px solid var(--ink-soft); color: transparent; }
+.gitem[aria-checked="true"] .gi-chk { background: var(--bic); border-color: var(--bic); color: #fff; }
+.palm li[data-act] { cursor: pointer; }
+.palm li[data-act]:active { background: var(--desk); }
 .gi-main { min-width: 0; }
 .gi-name { display: block; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .gi-meta { display: block; font-size: 14px; color: var(--ink-soft); }
@@ -551,7 +557,7 @@ sup { font-size: .68em; line-height: 0; }
 const BUILD = document.documentElement.dataset.build || 'artifact';
 const PWA = BUILD === 'pwa';
 const HIST = PWA && !!(window.history && history.pushState);
-const VERSION = '2.2';
+const VERSION = '2.3';
 
 /* ================= Utilities ================= */
 const $ = (s, r = document) => r.querySelector(s);
@@ -851,9 +857,16 @@ function computeStats(g) {
     const mx = Math.max(...leads); const who = []; leads.forEach((x, i) => { if (x === mx) who.push(i); });
     if (who.length < n) facts.push({ l: 'En tête le plus longtemps', v: esc(names(who.map(i => ps[i]))) + ' (' + plural(mx, U) + ' sur ' + R + ')' });
   }
-  if (n > 2 && R > 1) {
-    let cb = null; ps.forEach((p, i) => { const gain = worstRank[i] - finalRank[i]; if (gain >= 2 && (!cb || gain > cb.gain)) cb = { i, gain, from: worstRank[i], to: finalRank[i] }; });
-    if (cb) facts.push({ l: 'Plus belle remontée', v: nm(cb.i) + ', de la ' + ord(cb.from) + ' à la ' + ord(cb.to) + ' place' });
+  if (n > 1 && R > 1) {
+    const topOf = arr => g.low ? Math.min(...arr) : Math.max(...arr);
+    const gapAt = (i, r) => Math.abs(topOf(cum.map(a => a[r])) - cum[i][r]);
+    let cb = null;
+    ps.forEach((p, i) => {
+      let mg = 0; for (let r = 1; r <= R; r++) mg = Math.max(mg, gapAt(i, r));
+      const gain = mg - gapAt(i, R);
+      if (gain > 0 && worstRank[i] > finalRank[i] && (!cb || gain > cb.gain)) cb = { i, gain };
+    });
+    if (cb) facts.push({ l: 'Plus belle remontée', v: nm(cb.i) + ', ' + fmtN(cb.gain) + (cb.gain > 1 ? ' points de retard rattrapés' : ' point de retard rattrapé') });
   }
   if (!TM && R > 1 && longest && longest.d > 0) facts.push({ l: 'Manche la plus longue', v: 'Manche ' + (longest.r + 1) + ', ' + fmtDur(longest.d) });
   if (clk && n > 1) {
@@ -950,7 +963,7 @@ function gameStats(key) {
 }
 
 /* ================= UI state & navigation ================= */
-const ui = { view: 'home', tab: 'partie', rtab: 'podium', histTab: 'parties', resultId: null, gameKey: null, setup: null, sheet: null, sheetFresh: false, flip: false, justEnded: false, rulesOpen: false };
+const ui = { view: 'home', tab: 'partie', rtab: 'podium', sel: null, histTab: 'parties', resultId: null, gameKey: null, setup: null, sheet: null, sheetFresh: false, flip: false, justEnded: false, rulesOpen: false };
 const nav = { stack: [] };
 const defaultSetup = () => ({ name: '', mode: 'round', players: [], low: false, endT: 'none', endV: '', rot: true, clk: true });
 function setupFrom(g, rotate) {
@@ -976,7 +989,7 @@ function go(view, extra, opt) {
     if (HIST) { try { history.pushState({ fds: nav.stack.length }, ''); } catch (e) {} }
   }
   Object.assign(ui, { view }, extra || {});
-  ui.sheet = null;
+  ui.sheet = null; ui.sel = null;
   render();
   try { window.scrollTo(0, 0); } catch (e) {}
   saveLocal();
@@ -989,6 +1002,7 @@ function restoreView(prev) {
 }
 function navBack() {
   if (ui.sheet) { closeSheet(); return; }
+  if (ui.sel) { ui.sel = null; render(); return; }
   if (!nav.stack.length) { if (ui.view !== 'home') go('home', {}, { replace: true }); return; }
   if (HIST) { history.back(); return; }
   restoreView(nav.stack.pop());
@@ -996,6 +1010,7 @@ function navBack() {
 if (HIST) {
   window.addEventListener('popstate', () => {
     if (ui.sheet) { closeSheet(); try { history.pushState({ fds: nav.stack.length }, ''); } catch (e) {} return; }
+    if (ui.sel) { ui.sel = null; render(); try { history.pushState({ fds: nav.stack.length }, ''); } catch (e) {} return; }
     const prev = nav.stack.pop();
     if (prev) restoreView(prev); else if (ui.view !== 'home') go('home', {}, { replace: true });
   });
@@ -1073,14 +1088,17 @@ function heroCurrent(g) {
     heroRows(rows) +
     '<div class="hero-foot">' + (isTurn(g) ? 'Tour ' + tourNo(g) : 'Manche ' + (R + 1)) + ', <span data-clock="game">' + fmtClock(elapsed(g)) + '</span>' + more + '</div></div>';
 }
-function gameItem(g, inGamePage) {
+function gameItem(g, inGamePage, sel) {
   const w = g.rs.length && g.ps.length > 1 ? ranking(g).filter(x => x.rank === 1) : [];
   const title = inGamePage ? cap(fmtDate(g.end || g.t0)) : gname(g);
   const meta = (inGamePage ? '' : fmtDate(g.end || g.t0) + ', ') + fmtDur(elapsed(g)) + ', ' + unit(g, g.rs.length) + ', ' + plural(g.ps.length, 'joueur');
-  return '<li><button class="gitem" data-act="openResult" data-arg="' + g.id + '">' +
+  const on = !!sel && sel.includes(g.id);
+  return '<li><button class="gitem' + (sel ? ' selectable' : '') + '" data-act="' + (sel ? 'selToggle' : 'openResult') + '" data-arg="' + g.id + '"' +
+    (sel ? ' role="checkbox" aria-checked="' + on + '"' : inGamePage ? '' : ' data-lp="' + g.id + '"') + '>' +
+    (sel ? '<span class="gi-chk" aria-hidden="true">' + I('check', 15) + '</span>' : '') +
     '<span class="gi-main"><span class="gi-name">' + esc(title) + '</span><span class="gi-meta">' + esc(meta) + '</span></span>' +
     (w.length ? '<span class="gi-win">' + pawn(w[0].p.c, 20) + '<span>' + esc(w.map(x => x.p.n).join(' et ')) + '</span></span>' : '<span></span>') +
-    I('chev', 18) + '</button></li>';
+    (sel ? '' : I('chev', 18)) + '</button></li>';
 }
 
 /* ---------- Game page (history and stats of one game) ---------- */
@@ -1100,13 +1118,13 @@ function vGamePage() {
     body += '<section class="block"><h2 class="h2">Parties</h2><ul class="glist">' + st.games.slice().reverse().map(g => gameItem(g, true)).join('') + '</ul></section>';
   } else if (!live) body += '<p class="empty">Aucune partie terminée pour ce jeu.</p>';
   return '<div class="screen gpage"><header class="top"><button class="icon-btn" data-act="back" aria-label="Retour">' + I('back') + '</button><h1 class="title hand">' + esc(name) + '</h1>' +
-    (src ? '<button class="icon-btn" data-act="renameGame" aria-label="Renommer le jeu">' + I('edit') + '</button>' : '') + '</header>' +
+    (src ? '<button class="icon-btn" data-act="gameMenu" aria-label="Options du jeu">' + I('more') + '</button>' : '') + '</header>' +
     '<main class="content">' + body + '</main></div>';
 }
-function palmRows(rows, showAvg) {
+function palmRows(rows, showAvg, act) {
   return '<ol class="palm paper">' + rows.map((e, i) => {
     const pct = e.games ? Math.round(e.wins / e.games * 100) : 0;
-    return '<li><span class="rank">' + (i + 1) + '</span>' + pawn(e.c, 24) + '<span class="who"><span class="nm">' + esc(e.n) + '</span><span class="meta">' + plural(e.wins, 'victoire') + ' sur ' + plural(e.games, 'partie') + '</span>' +
+    return '<li' + (act ? ' data-act="' + act + '" data-arg="' + esc(e.k) + '" role="button" tabindex="0" aria-label="' + esc(e.n) + ', renommer"' : '') + '><span class="rank">' + (i + 1) + '</span>' + pawn(e.c, 24) + '<span class="who"><span class="nm">' + esc(e.n) + '</span><span class="meta">' + plural(e.wins, 'victoire') + ' sur ' + plural(e.games, 'partie') + '</span>' +
       '<span class="rate" aria-hidden="true"><span style="width:' + pct + '%;background:var(--c' + (e.c % 8) + ')"></span></span></span><span class="pct">' + pct + ' %' + (showAvg ? '<small>moy. ' + fmtN(Math.round(e.avg * 10) / 10) + '</small>' : '') + '</span></li>';
   }).join('') + '</ol>';
 }
@@ -1427,19 +1445,29 @@ function podiumHTML(g, rk, anim) {
 /* ---------- History ---------- */
 function vHistory() {
   const t = ui.histTab === 'joueurs' ? 'joueurs' : 'parties';
-  return '<div class="screen history"><div class="topwrap"><header class="top"><button class="icon-btn" data-act="back" aria-label="Retour">' + I('back') + '</button><h1 class="title">Historique</h1></header>' +
+  if (t !== 'parties' || !S.hist.length) ui.sel = null;
+  const sel = ui.sel;
+  if (sel) { const ids = new Set(S.hist.map(g => g.id)); ui.sel = sel.filter(id => ids.has(id)); }
+  const n = sel ? ui.sel.length : 0;
+  const head = sel
+    ? '<header class="top"><button class="icon-btn" data-act="selExit" aria-label="Annuler la sélection">' + I('close') + '</button><h1 class="title">' + (n ? plural(n, 'partie sélectionnée', 'parties sélectionnées') : 'Sélectionne des parties') + '</h1>' +
+      '<button class="btn ghost sm" data-act="selAll">' + (n === S.hist.length ? 'Aucune' : 'Tout') + '</button></header>'
+    : '<header class="top"><button class="icon-btn" data-act="back" aria-label="Retour">' + I('back') + '</button><h1 class="title">Historique</h1>' +
+      (t === 'parties' && S.hist.length ? '<button class="btn ghost sm" data-act="selStart">Sélectionner</button>' : '') + '</header>';
+  return '<div class="screen history"><div class="topwrap">' + head +
     '<nav class="tabs" role="tablist"><button role="tab" aria-selected="' + (t === 'parties') + '" data-act="histTab" data-arg="parties">Parties</button><button role="tab" aria-selected="' + (t === 'joueurs') + '" data-act="histTab" data-arg="joueurs">Joueurs</button></nav></div>' +
-    '<main class="content">' + (t === 'joueurs' ? vPlayers() : vGamesList()) + '</main></div>';
+    '<main class="content">' + (t === 'joueurs' ? vPlayers() : vGamesList(sel ? ui.sel : null)) + '</main>' +
+    (sel ? '<footer class="bottom"><button class="btn danger-fill big" data-act="selDelete"' + (n ? '' : ' disabled') + '>' + I('trash', 20) + 'Supprimer' + (n ? ' (' + n + ')' : '') + '</button></footer>' : '') + '</div>';
 }
-function vGamesList() {
+function vGamesList(sel) {
   if (!S.hist.length) return '<p class="hint">Aucune partie terminée pour l\'instant.</p>';
   let out = '', cur = '';
   S.hist.forEach(g => {
     const m = DF_MONTH.format(new Date(g.end || g.t0));
     if (m !== cur) { if (cur) out += '</ul></section>'; out += '<section class="block"><h2 class="h2">' + esc(cap(m)) + '</h2><ul class="glist">'; cur = m; }
-    out += gameItem(g, false);
+    out += gameItem(g, false, sel);
   });
-  return out + '</ul></section>';
+  return out + '</ul></section>' + (sel ? '' : '<p class="hint">Appui long sur une partie pour en sélectionner plusieurs.</p>');
 }
 function vPlayers() {
   const games = S.hist.filter(g => g.rs.length && g.ps.length > 1);
@@ -1449,14 +1477,15 @@ function vPlayers() {
     const d = elapsed(g);
     ranking(g).forEach(x => {
       const k = keyOf(x.p.n);
-      if (!P.has(k)) P.set(k, { n: x.p.n, c: x.p.c, games: 0, wins: 0, time: 0, t: 0 });
+      if (!P.has(k)) P.set(k, { k, n: x.p.n, c: x.p.c, games: 0, wins: 0, time: 0, t: 0 });
       const e = P.get(k); e.games++; e.time += d; if (x.rank === 1) e.wins++;
       if ((g.end || 0) > e.t) { e.t = g.end || 0; e.n = x.p.n; e.c = x.p.c; }
     });
   });
   const rows = Array.from(P.values()).sort((a, b) => b.wins - a.wins || (b.wins / b.games) - (a.wins / a.games) || b.games - a.games);
   const total = games.reduce((s, g) => s + elapsed(g), 0);
-  return '<p class="summary">' + plural(games.length, 'partie') + ' à plusieurs, ' + fmtDur(total) + ' de jeu. Le classement par jeu est sur la page de chaque jeu.</p>' + palmRows(rows, false);
+  return '<p class="summary">' + plural(games.length, 'partie') + ' à plusieurs, ' + fmtDur(total) + ' de jeu. Le classement par jeu est sur la page de chaque jeu.</p>' + palmRows(rows, false, 'playerMenu') +
+    '<p class="hint">Touche un joueur pour le renommer, ou pour regrouper deux noms qui sont la même personne.</p>';
 }
 
 /* ================= Sheets & dialogs ================= */
@@ -1473,7 +1502,7 @@ function renderLayer() {
   if (sh && NEEDS_GAME.includes(sh.type) && !S.cur) ui.sheet = null;
   if (sh && sh.type === 'cell' && !findGame(sh.gid)) ui.sheet = null;
   if (!ui.sheet) { L.innerHTML = ''; document.body.classList.remove('noscroll'); return; }
-  const fn = { entry: shEntry, cell: shCell, menu: shMenu, rules: shRules, confirm: shConfirm, players: shPlayers, first: shFirst, table: shTable, draw: shDraw, copy: shCopy, resultMenu: shResultMenu, turnMenu: shTurnMenu, settings: shSettings, rename: shRename }[ui.sheet.type];
+  const fn = { entry: shEntry, cell: shCell, menu: shMenu, rules: shRules, confirm: shConfirm, players: shPlayers, first: shFirst, table: shTable, draw: shDraw, copy: shCopy, resultMenu: shResultMenu, gameMenu: shGameMenu, turnMenu: shTurnMenu, settings: shSettings, rename: shRename }[ui.sheet.type];
   L.innerHTML = fn ? fn() : '';
   document.body.classList.add('noscroll');
   if (ui.sheetFresh) {
@@ -1598,8 +1627,15 @@ function shCopy() {
 function shResultMenu() {
   const g = findGame(ui.resultId), can = g && !S.cur;
   return scrimHTML() + sheetOpen('Options de cette partie', 'menu') + '<div class="grabber"></div>' +
-    mitem('continueGame', 'undo', 'Reprendre cette partie', can ? 'Pour jouer d\'autres manches' : 'Termine d\'abord la partie en cours', { dis: !can }) +
+    mitem('continueGame', 'undo', 'Reprendre cette partie', can ? 'Pour jouer d\'autres ' + (isTurn(g) ? 'tours' : 'manches') : 'Termine d\'abord la partie en cours', { dis: !can }) +
+    mitem('renameOne', 'edit', 'Changer le nom du jeu', 'Pour cette partie seulement') +
     mitem('deleteGame', 'trash', 'Supprimer la partie', 'Elle disparaît de l\'historique et des stats', { cls: 'danger' }) + '</section>';
+}
+function shGameMenu() {
+  const key = ui.gameKey, n = S.hist.filter(g => keyOf(g.name) === key).length;
+  return scrimHTML() + sheetOpen('Options du jeu', 'menu') + '<div class="grabber"></div>' +
+    mitem('renameGame', 'edit', 'Renommer le jeu', 'Pour toutes ses parties') +
+    mitem('deleteGameAll', 'trash', 'Supprimer toutes les parties', n ? plural(n, 'partie terminée', 'parties terminées') : 'Aucune partie terminée', { cls: 'danger', dis: !n }) + '</section>';
 }
 function shSettings() {
   const th = S.loc.theme || 'auto';
@@ -1612,14 +1648,22 @@ function shSettings() {
     '<button class="tgl" role="switch" aria-checked="' + awake + '" data-act="toggleAwake"><span class="tgl-txt"><span class="tgl-l">Écran toujours allumé</span><span class="tgl-d">Pendant une partie, le téléphone ne se met pas en veille.</span></span><span class="sw" aria-hidden="true"></span></button>' +
     (PWA ? '<div class="rule"><span class="rule-l">Sauvegarde</span><div class="row2"><button class="btn" data-act="exportData">' + I('download', 20) + 'Exporter</button>' +
       '<label class="btn" for="import-file">' + I('upload', 20) + 'Importer</label></div><input id="import-file" type="file" accept=".json,application/json" hidden></div>' : '') +
+    (S.hist.length ? '<button class="btn danger" data-act="clearHist">' + I('trash', 20) + 'Effacer l\'historique</button>' : '') +
     '<p class="muted">' + esc(syncText()) + (PWA ? ' Exporte de temps en temps pour garder une copie de secours.' : '') + '</p>' +
     '<p class="muted">Version ' + VERSION + (PWA ? (swReady ? ', fonctionne hors ligne' : '') : '') + '</p></div></section>';
 }
 function shRename() {
-  return scrimHTML() + sheetOpen('Renommer le jeu') +
-    '<header class="sh-head"><button class="btn ghost" data-act="closeSheet">Annuler</button><h2>Renommer</h2><span></span></header>' +
-    '<div class="sh-body"><form class="addp" data-form="rename"><input id="rename-input" class="field" value="' + esc(ui.sheet.name) + '" maxlength="40" autocomplete="off" enterkeyhint="done" aria-label="Nom du jeu"><button class="btn primary" type="submit">OK</button></form>' +
-    '<p class="muted">Toutes les parties de ce jeu prennent le nouveau nom. Si un jeu porte déjà ce nom, ils sont fusionnés.</p></div></section>';
+  const sh = ui.sheet, kind = sh.kind || 'game';
+  const T = {
+    game: ['Renommer le jeu', 'Renommer', 'Nom du jeu', 'Toutes les parties de ce jeu prennent le nouveau nom. Si un jeu porte déjà ce nom, ils sont fusionnés.'],
+    one: ['Changer le nom du jeu', 'Changer le jeu', 'Nom du jeu', 'Seule cette partie change. Si un jeu porte déjà ce nom, elle rejoint ses parties.'],
+    player: ['Renommer le joueur', 'Renommer', 'Nom du joueur', 'Le nom change dans toutes les parties. Si un joueur porte déjà ce nom, leurs stats sont regroupées.']
+  }[kind];
+  return scrimHTML() + sheetOpen(T[0]) +
+    '<header class="sh-head"><button class="btn ghost" data-act="closeSheet">Annuler</button><h2>' + T[1] + '</h2><span></span></header>' +
+    '<div class="sh-body"><form class="addp" data-form="rename"><input id="rename-input" class="field" value="' + esc(sh.name) + '" maxlength="' + (kind === 'player' ? 24 : 40) + '" autocomplete="off" enterkeyhint="done" aria-label="' + T[2] + '"' + (kind === 'one' ? ' list="dl-rename"' : '') + '><button class="btn primary" type="submit">OK</button></form>' +
+    (kind === 'one' ? '<datalist id="dl-rename">' + gameGroups().map(e => '<option value="' + esc(e.name) + '">').join('') + '</datalist>' : '') +
+    '<p class="muted">' + T[3] + '</p></div></section>';
 }
 let confirmCbs = {};
 function confirmBox(o) { confirmCbs = { ok: o.onOk, alt: o.onAlt }; openSheet({ type: 'confirm', title: o.title, text: o.text, ok: o.ok, alt: o.alt, danger: o.danger }); }
@@ -1867,10 +1911,26 @@ async function copyResult(id) {
   try { await navigator.clipboard.writeText(txt); toast('Résultats copiés, colle-les dans ta conversation'); }
   catch (e) { openSheet({ type: 'copy', txt }); setTimeout(() => { const t = $('#copybox'); if (t) { t.focus(); t.select(); } }, 50); }
 }
-function deleteHistGame(id) {
-  S.hist = S.hist.filter(x => x.id !== id);
-  if (!S.dels.includes(id)) S.dels.push(id);
-  saveLocal(); Sync.delGame(id);
+function deleteHistGames(ids) {
+  const set = new Set(ids), gone = S.hist.filter(g => set.has(g.id));
+  S.hist = S.hist.filter(g => !set.has(g.id));
+  gone.forEach(g => { if (!S.dels.includes(g.id)) S.dels.push(g.id); Sync.delGame(g.id); });
+  saveLocal();
+  return gone;
+}
+function deleteHistGame(id) { return deleteHistGames([id]); }
+function restoreGames(gone) {
+  gone.forEach(g => {
+    if (!S.hist.some(x => x.id === g.id)) S.hist.push(g);
+    S.dels = S.dels.filter(x => x !== g.id);
+    Sync.putGame(g);
+  });
+  sortHist(); saveLocal(); render();
+  toast(gone.length > 1 ? gone.length + ' parties restaurées' : 'Partie restaurée');
+}
+function undoToast(gone) {
+  if (!gone.length) return;
+  toast(gone.length > 1 ? gone.length + ' parties supprimées' : 'Partie supprimée', { action: 'Annuler', run: () => restoreGames(gone), ms: 7000 });
 }
 function renameGame(key, newName) {
   newName = cap(newName); if (!newName) return;
@@ -1881,8 +1941,39 @@ function renameGame(key, newName) {
   ui.gameKey = keyOf(newName);
   nav.stack.forEach(v => { if (v.gameKey === key) v.gameKey = ui.gameKey; });
   ui.sheet = null; render(); saveLocal();
-  toast('Jeu renommé');
+  toast(existing ? 'Jeux fusionnés' : 'Jeu renommé');
 }
+function renameOne(gid, newName) {
+  const g = findGame(gid); newName = cap(newName); if (!g || !newName) return;
+  const target = keyOf(newName);
+  const other = (S.cur && S.cur !== g && keyOf(S.cur.name) === target) ? S.cur : S.hist.find(x => x !== g && keyOf(x.name) === target);
+  if (other && other.name) newName = other.name;
+  g.name = newName;
+  if (g === S.cur) curChanged(); else histChanged(g);
+  ui.sheet = null; render();
+  toast('Partie rangée dans ' + newName);
+}
+function renamePlayer(key, newName) {
+  newName = cap(newName); if (!newName) return;
+  const target = keyOf(newName), all = S.hist.concat(S.cur ? [S.cur] : []);
+  const has = (g, k) => g.ps.some(p => keyOf(p.n) === k);
+  if (target !== key && all.some(g => has(g, key) && has(g, target))) {
+    let old = ''; all.some(g => g.ps.some(p => keyOf(p.n) === key && (old = p.n)));
+    toast(old + ' et ' + newName + ' ont joué ensemble : impossible de les regrouper'); return;
+  }
+  let canon = newName, merged = false;
+  if (target !== key) all.some(g => g.ps.some(p => { if (keyOf(p.n) === target) { canon = p.n; merged = true; return true; } return false; }));
+  all.forEach(g => {
+    let ch = false;
+    g.ps.forEach(p => { if (keyOf(p.n) === key) { p.n = canon; ch = true; } });
+    if (!ch) return;
+    if (g === S.cur) curChanged(); else { g.upd = now(); Sync.putGame(g); }
+  });
+  saveLocal();
+  ui.sheet = null; render();
+  toast(merged ? 'Joueurs regroupés sous ' + canon : 'Joueur renommé');
+}
+const focusRename = () => setTimeout(() => { const el = $('#rename-input'); if (el) { el.focus(); el.select(); } }, 60);
 function applyTheme() {
   const t = S.loc.theme;
   const root = document.documentElement;
@@ -2060,14 +2151,43 @@ const ACT = {
   },
   deleteGame: () => {
     const id = ui.resultId;
-    confirmBox({ title: 'Supprimer cette partie ?', text: 'Elle disparaîtra de l\'historique et des stats.', ok: 'Supprimer', danger: true, onOk: () => { deleteHistGame(id); navBack(); toast('Partie supprimée'); } });
+    confirmBox({ title: 'Supprimer cette partie ?', text: 'Elle disparaîtra de l\'historique et des stats.', ok: 'Supprimer', danger: true, onOk: () => { const gone = deleteHistGames([id]); navBack(); undoToast(gone); } });
   },
-  renameGame: () => { const src = lastGameOf(ui.gameKey); openSheet({ type: 'rename', key: ui.gameKey, name: src ? src.name : '' }); setTimeout(() => { const el = $('#rename-input'); if (el) { el.focus(); el.select(); } }, 60); },
-  histTab: t => { ui.histTab = t; render(); saveLocal(); }
+  renameGame: () => { const src = lastGameOf(ui.gameKey); openSheet({ type: 'rename', kind: 'game', key: ui.gameKey, name: src ? src.name : '' }); focusRename(); },
+  renameOne: () => { const g = findGame(ui.resultId); if (!g) return; openSheet({ type: 'rename', kind: 'one', gid: g.id, name: g.name || '' }); focusRename(); },
+  playerMenu: k => { let n = ''; S.hist.some(g => g.ps.some(p => keyOf(p.n) === k && (n = p.n))); if (!n) return; openSheet({ type: 'rename', kind: 'player', key: k, name: n }); focusRename(); },
+  gameMenu: () => openSheet({ type: 'gameMenu' }),
+  deleteGameAll: () => {
+    const key = ui.gameKey, ids = S.hist.filter(g => keyOf(g.name) === key).map(g => g.id); if (!ids.length) return;
+    const src = lastGameOf(key), nm = src && src.name ? src.name : 'ce jeu', many = ids.length > 1;
+    confirmBox({ title: many ? 'Supprimer les ' + ids.length + ' parties de ' + nm + ' ?' : 'Supprimer la partie de ' + nm + ' ?', text: (many ? 'Elles disparaîtront' : 'Elle disparaîtra') + ' de l\'historique et des stats.' + (S.cur && keyOf(S.cur.name) === key ? ' La partie en cours n\'est pas touchée.' : ''), ok: 'Supprimer', danger: true,
+      onOk: () => { const gone = deleteHistGames(ids); if (S.cur && keyOf(S.cur.name) === key) render(); else navBack(); undoToast(gone); } });
+  },
+  clearHist: () => {
+    const ids = S.hist.map(g => g.id); if (!ids.length) return;
+    confirmBox({ title: 'Effacer tout l\'historique ?', text: plural(ids.length, 'partie terminée', 'parties terminées') + ' et leurs stats vont disparaître.' + (S.cur ? ' La partie en cours n\'est pas touchée.' : ''), ok: 'Tout effacer', danger: true,
+      onOk: () => { const gone = deleteHistGames(ids); render(); undoToast(gone); } });
+  },
+  selStart: () => { ui.sel = []; render(); },
+  selExit: () => { ui.sel = null; render(); },
+  selToggle: id => { if (!ui.sel) return; const i = ui.sel.indexOf(id); if (i >= 0) ui.sel.splice(i, 1); else ui.sel.push(id); buzz(6); render(); },
+  selAll: () => { if (!ui.sel) return; ui.sel = ui.sel.length === S.hist.length ? [] : S.hist.map(g => g.id); render(); },
+  selDelete: () => {
+    const ids = (ui.sel || []).slice(); if (!ids.length) return;
+    const many = ids.length > 1;
+    confirmBox({ title: many ? 'Supprimer ' + ids.length + ' parties ?' : 'Supprimer cette partie ?', text: (many ? 'Elles disparaîtront' : 'Elle disparaîtra') + ' de l\'historique et des stats.', ok: 'Supprimer', danger: true,
+      onOk: () => { const gone = deleteHistGames(ids); ui.sel = null; render(); undoToast(gone); } });
+  },
+  histTab: t => { ui.histTab = t; ui.sel = null; render(); saveLocal(); }
 };
 
 /* ================= Events ================= */
 document.addEventListener('click', e => {
+  if (lp.upAt) {
+    const r = Date.now() - lp.upAt < 400 && e.target.closest && e.target.closest('.gitem');
+    lp.upAt = 0;
+    if (r) return;
+  }
   const el = e.target.closest('[data-act]');
   if (!el || el.disabled) return;
   const f = ACT[el.dataset.act]; if (!f) return;
@@ -2131,9 +2251,26 @@ document.addEventListener('submit', e => {
     const inp = $('#sheet-new'), n = inp ? inp.value.trim() : '';
     if (n && addSheetPlayer(n)) { renderLayer(); const ni = $('#sheet-new'); if (ni) ni.focus(); }
   } else if (f === 'rename') {
-    const inp = $('#rename-input'); if (inp && inp.value.trim() && ui.sheet) renameGame(ui.sheet.key, inp.value);
+    const inp = $('#rename-input'), sh = ui.sheet;
+    if (inp && inp.value.trim() && sh) { if (sh.kind === 'player') renamePlayer(sh.key, inp.value); else if (sh.kind === 'one') renameOne(sh.gid, inp.value); else renameGame(sh.key, inp.value); }
   }
 });
+/* Long press on a finished game of the history: selection mode */
+const lp = { t: 0, x: 0, y: 0, fired: false, upAt: 0, id: '' };
+const lpCancel = () => { if (lp.t) { clearTimeout(lp.t); lp.t = 0; } };
+document.addEventListener('pointerdown', e => {
+  const it = e.target.closest && e.target.closest('.gitem[data-lp]');
+  if (!it || ui.sel || ui.view !== 'history' || (e.pointerType === 'mouse' && e.button !== 0)) return;
+  lpCancel();
+  lp.x = e.clientX; lp.y = e.clientY; lp.fired = false;
+  lp.t = setTimeout(() => { lp.t = 0; lp.fired = true; lp.id = it.dataset.lp; ui.sel = [lp.id]; buzz(15); render(); }, 480);
+});
+document.addEventListener('pointermove', e => { if (lp.t && Math.hypot(e.clientX - lp.x, e.clientY - lp.y) > 8) lpCancel(); });
+const lpEnd = () => { lpCancel(); if (lp.fired) { lp.fired = false; lp.upAt = Date.now(); } };
+document.addEventListener('pointerup', lpEnd);
+document.addEventListener('pointercancel', lpEnd);
+window.addEventListener('scroll', lpCancel, { passive: true });
+document.addEventListener('contextmenu', e => { if (e.target.closest && e.target.closest('.gitem')) e.preventDefault(); });
 /* Drag to reorder players (setup and players sheet) */
 let drag = null;
 document.addEventListener('pointerdown', e => {

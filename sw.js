@@ -1,5 +1,5 @@
 /* Feuille de score: keeps the app available offline. */
-const VERSION = '2.2-0a04f2ec';
+const VERSION = '2.3-5696c29d';
 const CACHE = 'feuille-de-score-' + VERSION;
 const ASSETS = [
   './',
